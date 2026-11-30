@@ -59,6 +59,8 @@ class HarnessArgsTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(offset_and_output);
     CPPUNIT_TEST(partition);
     CPPUNIT_TEST(split_image_segments);
+    CPPUNIT_TEST(pool_volume_of_partitions);
+    CPPUNIT_TEST(pool_volume_of_offsets);
     CPPUNIT_TEST(help);
     CPPUNIT_TEST(bad_usage);
     CPPUNIT_TEST_SUITE_END();
@@ -84,8 +86,9 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(parse_harness_args({"disk.img"}, o, help, error));
         CPPUNIT_ASSERT(!help);
         CPPUNIT_ASSERT(o.images == std::vector<std::string>{"disk.img"});
-        CPPUNIT_ASSERT(!o.has_offset);
-        CPPUNIT_ASSERT_EQUAL(0u, o.partition);
+        CPPUNIT_ASSERT(o.offsets.empty());
+        CPPUNIT_ASSERT(o.partitions.empty());
+        CPPUNIT_ASSERT_EQUAL(uint64_t(0), o.pool_volume);
         CPPUNIT_ASSERT(o.output.empty());
     }
 
@@ -97,8 +100,7 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(parse_harness_args(
             {"--offset", "1048576", "-o", "out.manifest", "d.vmdk"}, o, help,
             error));
-        CPPUNIT_ASSERT(o.has_offset);
-        CPPUNIT_ASSERT_EQUAL(uint64_t(1048576), o.offset);
+        CPPUNIT_ASSERT(o.offsets == std::vector<uint64_t>{1048576});
         CPPUNIT_ASSERT_EQUAL(std::string("out.manifest"), o.output);
         CPPUNIT_ASSERT(o.images == std::vector<std::string>{"d.vmdk"});
     }
@@ -110,8 +112,43 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         std::string error;
         CPPUNIT_ASSERT(
             parse_harness_args({"d.img", "--partition", "4"}, o, help, error));
-        CPPUNIT_ASSERT_EQUAL(4u, o.partition);
-        CPPUNIT_ASSERT(!o.has_offset);
+        CPPUNIT_ASSERT(o.partitions == std::vector<unsigned>{4});
+        CPPUNIT_ASSERT(o.offsets.empty());
+    }
+
+    // A pool volume (#65): the fstools' -B number; several --partition
+    // options are the members of one pool, in the order given.
+    void pool_volume_of_partitions()
+    {
+        HarnessOptions o;
+        bool help = false;
+        std::string error;
+        CPPUNIT_ASSERT(parse_harness_args(
+            {"--partition", "1", "--pool-volume", "3", "d.vmdk"}, o, help,
+            error));
+        CPPUNIT_ASSERT(o.partitions == std::vector<unsigned>{1});
+        CPPUNIT_ASSERT_EQUAL(uint64_t(3), o.pool_volume);
+        CPPUNIT_ASSERT(parse_harness_args(
+            {"--partition", "2", "--partition", "1", "--pool-volume", "4", "d"},
+            o, help, error));
+        CPPUNIT_ASSERT((o.partitions == std::vector<unsigned>{2, 1}));
+        CPPUNIT_ASSERT_EQUAL(uint64_t(4), o.pool_volume);
+    }
+
+    void pool_volume_of_offsets()
+    {
+        HarnessOptions o;
+        bool help = false;
+        std::string error;
+        CPPUNIT_ASSERT(parse_harness_args({"--pool-volume", "1", "pv.img"}, o,
+            help, error)); // one member at offset 0
+        CPPUNIT_ASSERT(o.offsets.empty() && o.partitions.empty());
+        CPPUNIT_ASSERT_EQUAL(uint64_t(1), o.pool_volume);
+        CPPUNIT_ASSERT(
+            parse_harness_args({"--offset", "0", "--offset", "2097152",
+                                   "--pool-volume", "2", "a.img"},
+                o, help, error));
+        CPPUNIT_ASSERT((o.offsets == std::vector<uint64_t>{0, 2097152}));
     }
 
     void split_image_segments()
@@ -142,6 +179,14 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(fails({"--partition", "0", "d.img"})); // 1-based
         CPPUNIT_ASSERT(fails({"--partition", "x", "d.img"}));
         CPPUNIT_ASSERT(fails({"--partition", "1", "--offset", "0", "d.img"}));
+        CPPUNIT_ASSERT(fails({"--pool-volume", "0", "d.img"})); // 0: no pool
+        CPPUNIT_ASSERT(fails({"--pool-volume", "x", "d.img"}));
+        CPPUNIT_ASSERT(fails({"--pool-volume"}));
+        // Several members only make sense for a pool.
+        CPPUNIT_ASSERT(fails({"--partition", "1", "--partition", "2", "d"}));
+        CPPUNIT_ASSERT(fails({"--offset", "0", "--offset", "512", "d"}));
+        CPPUNIT_ASSERT(fails({"--partition", "1", "--offset", "0",
+            "--pool-volume", "1", "d.img"}));
         CPPUNIT_ASSERT(fails({"--bogus", "d.img"}));
         CPPUNIT_ASSERT(fails({"-o"}));
     }
@@ -248,6 +293,8 @@ class HarnessErrorTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(no_file_system);
     CPPUNIT_TEST(no_volume_system);
     CPPUNIT_TEST(offset_past_the_end);
+    CPPUNIT_TEST(no_pool);
+    CPPUNIT_TEST(no_pool_in_two_members);
     CPPUNIT_TEST(cli_writes_the_output_file);
     CPPUNIT_TEST_SUITE_END();
 
@@ -303,7 +350,7 @@ class HarnessErrorTest : public CppUnit::TestFixture {
     {
         HarnessOptions o;
         o.images = {m_zeros};
-        o.partition = 1;
+        o.partitions = {1};
         Manifest m = run(o, HARNESS_INCOMPLETE);
         CPPUNIT_ASSERT_EQUAL(std::string("vs-open"), m.error_code);
     }
@@ -312,10 +359,36 @@ class HarnessErrorTest : public CppUnit::TestFixture {
     {
         HarnessOptions o;
         o.images = {m_zeros};
-        o.has_offset = true;
-        o.offset = 2 << 20;
+        o.offsets = {2 << 20};
         Manifest m = run(o, HARNESS_INCOMPLETE);
         CPPUNIT_ASSERT_EQUAL(std::string("fs-open"), m.error_code);
+    }
+
+    // A pool volume where no pool is: pool-open, with libtsk's error.
+    void no_pool()
+    {
+        HarnessOptions o;
+        o.images = {m_zeros};
+        o.pool_volume = 1;
+        Manifest m = run(o, HARNESS_INCOMPLETE);
+        CPPUNIT_ASSERT_EQUAL(std::string("pool-open"), m.error_code);
+        CPPUNIT_ASSERT(!m.error_detail.empty());
+        CPPUNIT_ASSERT(m.entries.empty());
+    }
+
+    void no_pool_in_two_members()
+    {
+        HarnessOptions o;
+        o.images = {m_zeros};
+        o.offsets = {0, 512 << 10};
+        o.pool_volume = 2;
+        std::ostringstream out, err;
+        CPPUNIT_ASSERT_EQUAL(int(HARNESS_INCOMPLETE), run_harness(o, out, err));
+        CPPUNIT_ASSERT_EQUAL(
+            std::string("pool-open"), parse(out.str()).error_code);
+        CPPUNIT_ASSERT_MESSAGE(err.str(),
+            err.str().find("pool volume 2, members at bytes 0, 524288") !=
+                std::string::npos);
     }
 
     void cli_writes_the_output_file()
@@ -373,6 +446,8 @@ class HarnessWalkTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(partition_found_through_the_volume_system);
     CPPUNIT_TEST(partition_by_offset);
     CPPUNIT_TEST(missing_partition);
+    CPPUNIT_TEST(pool_member_found_through_the_volume_system);
+    CPPUNIT_TEST(missing_pool_member_partition);
     CPPUNIT_TEST_SUITE_END();
 
     std::string m_dir;
@@ -478,7 +553,7 @@ class HarnessWalkTest : public CppUnit::TestFixture {
     {
         HarnessOptions o;
         o.images = {m_disk};
-        o.partition = 1;
+        o.partitions = {1};
         CPPUNIT_ASSERT_EQUAL(fs_manifest(), run_text(o, HARNESS_OK));
     }
 
@@ -486,16 +561,42 @@ class HarnessWalkTest : public CppUnit::TestFixture {
     {
         HarnessOptions o;
         o.images = {m_disk};
-        o.has_offset = true;
-        o.offset = 1 << 20;
+        o.offsets = {1 << 20};
         CPPUNIT_ASSERT_EQUAL(fs_manifest(), run_text(o, HARNESS_OK));
+    }
+
+    // The member's offset comes from the volume system; an ext4 file system
+    // there is no pool.
+    void pool_member_found_through_the_volume_system()
+    {
+        HarnessOptions o;
+        o.images = {m_disk};
+        o.partitions = {1};
+        o.pool_volume = 1;
+        std::ostringstream out, err;
+        CPPUNIT_ASSERT_EQUAL(int(HARNESS_INCOMPLETE), run_harness(o, out, err));
+        CPPUNIT_ASSERT_EQUAL(
+            std::string("pool-open"), parse(out.str()).error_code);
+        CPPUNIT_ASSERT_MESSAGE(err.str(),
+            err.str().find("pool volume 1, members at bytes 1048576") !=
+                std::string::npos);
+    }
+
+    void missing_pool_member_partition()
+    {
+        HarnessOptions o;
+        o.images = {m_disk};
+        o.partitions = {1, 2};
+        o.pool_volume = 1;
+        Manifest m = parse(run_text(o, HARNESS_INCOMPLETE));
+        CPPUNIT_ASSERT_EQUAL(std::string("partition"), m.error_code);
     }
 
     void missing_partition()
     {
         HarnessOptions o;
         o.images = {m_disk};
-        o.partition = 2;
+        o.partitions = {2};
         Manifest m = parse(run_text(o, HARNESS_INCOMPLETE));
         CPPUNIT_ASSERT(m.has_error);
         CPPUNIT_ASSERT_EQUAL(std::string("partition"), m.error_code);

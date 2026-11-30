@@ -4,8 +4,8 @@
 # from the devcontainer image with the repository and the VM directory
 # mounted read-only:
 #
-#   test/vm/host-run.sh OUT PARTITION IMAGE [READ-ONLY-DIR...]
-#   test/vm/host-run.sh --tools GT-DIR OUT PARTITION IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh --tools GT-DIR [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #
 # First it tries to write to IMAGE (an open for appending, which writes no
 # data) and to create a file in each READ-ONLY-DIR. Each attempt must fail:
@@ -13,7 +13,9 @@
 # "WRITABLE: PATH" for each one that doesn't. If anything is writable, it
 # stops there. Otherwise it runs the harness of the normal devcontainer build
 # (build/vm-tools/tsk-harness) on PARTITION of IMAGE, opened read-only, with
-# the Manifest in OUT.
+# the Manifest in OUT. With --pool-volume (an LVM volume, #65), PARTITION is
+# the pool's members, comma-separated (1,2), and the harness reads pool
+# volume N (its --pool-volume, the fstools' -B).
 #
 # Exit status: the harness's (0 complete, 1 incomplete, 2 error), 3 if
 # something was writable, 127 if the harness isn't built.
@@ -29,17 +31,28 @@ set -uo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HARNESS=$REPO/build/vm-tools/tsk-harness
 
-gt_dir=
+gt_dir= pool_volume=
 if [[ ${1:-} == --tools ]]; then
     gt_dir=${2:-}
     shift 2
 fi
+if [[ ${1:-} == --pool-volume ]]; then
+    pool_volume=${2:-}
+    shift 2
+fi
 if (($# < 3)); then
-    sed -n '2,26p' "$0" >&2
+    sed -n '2,28p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3
 shift 3
+# The harness's arguments for the partition(s): one --partition per member.
+where=()
+IFS=, read -r -a members <<<"$partition"
+for m in "${members[@]}"; do
+    where+=(--partition "$m")
+done
+[[ -z $pool_volume ]] || where+=(--pool-volume "$pool_volume")
 
 writable=0
 # probe PATH ACTION...: ACTION is the write attempt; it must fail.
@@ -83,14 +96,20 @@ if [[ -n $gt_dir ]]; then
             exit 127
         }
     done
+    # The fstools take one pool member (#65): no CLI tool checks for a
+    # volume on several.
+    ((${#members[@]} == 1)) || {
+        echo "host-run.sh: the CLI tools read one partition, not $partition" >&2
+        exit 2
+    }
     PATH=$REPO/tools/fstools:$REPO/tools/vstools:$PATH exec \
         "$REPO/test/vm/toolcheck/run-tools.sh" "$image" "$out" \
         "$gt_dir/ground-truth.manifest" "$gt_dir/stat.txt" \
-        "$gt_dir/ifind-blocks.txt" "$partition"
+        "$gt_dir/ifind-blocks.txt" "$partition" ${pool_volume:+"$pool_volume"}
 fi
 
 [[ -x $HARNESS ]] || {
     echo "host-run.sh: $HARNESS is not built (test/vm/host-build.sh)" >&2
     exit 127
 }
-exec "$HARNESS" --partition "$partition" -o "$out" "$image"
+exec "$HARNESS" "${where[@]}" -o "$out" "$image"

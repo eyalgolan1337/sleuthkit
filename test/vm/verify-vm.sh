@@ -3,7 +3,8 @@
 #
 # Usage: test/vm/verify-vm.sh
 #
-# Host side: no snapshots, one thin single-file .vmdk, VM files and credentials outside the
+# Host side: no snapshots, two thin single-file .vmdk files (sda and sdb), VM files and
+# credentials outside the
 # repository. Guest side (the VM is started if needed and left in the state it was found
 # in): partition layout, file-system features, services; see guest/verify-layout.sh.
 # Exits 1 if any check fails.
@@ -38,21 +39,26 @@ shopt -s nullglob
 vmdks=("$TSK_VM_DIR"/*.vmdk)
 snapfiles=("$TSK_VM_DIR"/*.vmsn)
 shopt -u nullglob
-if [ "${#vmdks[@]}" = 1 ] && [ "${vmdks[0]}" = "$TSK_VM_VMDK" ]; then
-    pass "exactly one .vmdk file"
+found_vmdks=$(printf '%s\n' "${vmdks[@]}" | LC_ALL=C sort | tr '\n' ' ')
+want_vmdks=$(printf '%s\n' "$TSK_VM_VMDK" "$TSK_VM_VMDK_LVM" | LC_ALL=C sort | tr '\n' ' ')
+if [ "$found_vmdks" = "$want_vmdks" ]; then
+    pass "exactly two .vmdk files ($TSK_VM_NAME.vmdk, $TSK_VM_NAME-lvm.vmdk)"
 else
-    fail "exactly one .vmdk file (found: ${vmdks[*]})"
+    fail "exactly two .vmdk files, $TSK_VM_NAME.vmdk and $TSK_VM_NAME-lvm.vmdk (found: ${vmdks[*]})"
 fi
 if [ "${#snapfiles[@]}" = 0 ]; then pass "no snapshot (.vmsn) files"; else fail "no snapshot (.vmsn) files"; fi
-if [ "$(vm_vmdk_create_type)" = monolithicSparse ]; then
-    pass "the .vmdk is a single-file growable (monolithicSparse) disk"
+for vmdk in "$TSK_VM_VMDK" "$TSK_VM_VMDK_LVM"; do
+    if [ "$(vm_vmdk_create_type "$vmdk")" = monolithicSparse ]; then
+        pass "${vmdk##*/} is a single-file growable (monolithicSparse) disk"
+    else
+        fail "${vmdk##*/} is a single-file growable (monolithicSparse) disk"
+    fi
+done
+disks=$(grep -E '^scsi[0-9]+:[0-9]+\.fileName = ' "$TSK_VM_VMX" | sort | tr '\n' ' ')
+if [ "$disks" = "scsi0:0.fileName = \"$TSK_VM_NAME.vmdk\" scsi0:1.fileName = \"$TSK_VM_NAME-lvm.vmdk\" " ]; then
+    pass "the VM's disks are $TSK_VM_NAME.vmdk (scsi0:0, sda) and $TSK_VM_NAME-lvm.vmdk (scsi0:1, sdb)"
 else
-    fail "the .vmdk is a single-file growable (monolithicSparse) disk"
-fi
-if grep -q "^scsi0:0.fileName = \"$TSK_VM_NAME.vmdk\"" "$TSK_VM_VMX"; then
-    pass "the VM's only disk is $TSK_VM_NAME.vmdk"
-else
-    fail "the VM's only disk is $TSK_VM_NAME.vmdk"
+    fail "the VM's disks are $TSK_VM_NAME.vmdk (scsi0:0, sda) and $TSK_VM_NAME-lvm.vmdk (scsi0:1, sdb) (found: $disks)"
 fi
 if grep -Eq '^(ide|sata)[0-9]+:[0-9]+\.present = "TRUE"' "$TSK_VM_VMX"; then
     fail "no installer ISO attached"

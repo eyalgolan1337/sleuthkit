@@ -11,8 +11,9 @@
 #
 # Steps: check the ISO's SHA-256 (nothing is created before this passes), generate the
 # root password and SSH key, render the kickstart onto an OEMDRV ISO, create a 20 GB
-# single-file growable .vmdk and the .vmx, install headless (the kickstart powers the VM
-# off when done), detach the ISOs, boot, wait for SSH and run verify-vm.sh.
+# single-file growable .vmdk for the system (sda) and a 4 GB one for LVM (sdb), and the
+# .vmx, install headless (the kickstart powers the VM off when done), detach the ISOs,
+# boot, wait for SSH and run verify-vm.sh.
 
 set -euo pipefail
 
@@ -61,7 +62,7 @@ fi
 vm_log "ISO checksum OK"
 
 # --- 2. Existing VM ---
-if [ -e "$TSK_VM_VMX" ] || [ -e "$TSK_VM_VMDK" ]; then
+if [ -e "$TSK_VM_VMX" ] || [ -e "$TSK_VM_VMDK" ] || [ -e "$TSK_VM_VMDK_LVM" ]; then
     [ "$force" = 1 ] || vm_die "a Validation VM already exists in $TSK_VM_DIR (use --force to rebuild it)"
     if vm_is_running; then
         vm_log "stopping the existing VM"
@@ -69,6 +70,7 @@ if [ -e "$TSK_VM_VMX" ] || [ -e "$TSK_VM_VMDK" ]; then
     fi
     vm_log "deleting the existing VM files"
     rm -rf "$TSK_VM_DIR/$TSK_VM_NAME".* "$TSK_VM_DIR/$TSK_VM_NAME".vmdk.lck \
+        "$TSK_VM_VMDK_LVM" "$TSK_VM_VMDK_LVM.lck" \
         "$TSK_VM_DIR"/vmware*.log "$TSK_VM_DIR"/nvram "$TSK_VM_DIR"/*.nvram "$TSK_VM_DIR"/*.vmem \
         "$TSK_VM_DIR"/*.vmss "$TSK_VM_DIR"/*.vmsn "$TSK_VM_DIR"/*.vmsd \
         "$TSK_VM_CRED_DIR" "$build_dir"
@@ -104,6 +106,10 @@ umask 022
 vmware-vdiskmanager -q -c -s 20GB -a lsilogic -t 0 "$TSK_VM_VMDK" >/dev/null
 [ "$(vm_vmdk_create_type)" = monolithicSparse ] ||
     vm_die "$TSK_VM_VMDK is not a monolithicSparse disk"
+# The second disk, sdb in the guest: the LVM volume group (the kickstart sets it up).
+vmware-vdiskmanager -q -c -s 4GB -a lsilogic -t 0 "$TSK_VM_VMDK_LVM" >/dev/null
+[ "$(vm_vmdk_create_type "$TSK_VM_VMDK_LVM")" = monolithicSparse ] ||
+    vm_die "$TSK_VM_VMDK_LVM is not a monolithicSparse disk"
 
 cat >"$TSK_VM_VMX" <<EOF
 .encoding = "UTF-8"
@@ -137,6 +143,8 @@ scsi0.present = "TRUE"
 scsi0.virtualDev = "pvscsi"
 scsi0:0.present = "TRUE"
 scsi0:0.fileName = "$TSK_VM_NAME.vmdk"
+scsi0:1.present = "TRUE"
+scsi0:1.fileName = "$TSK_VM_NAME-lvm.vmdk"
 ethernet0.present = "TRUE"
 ethernet0.connectionType = "nat"
 ethernet0.virtualDev = "vmxnet3"

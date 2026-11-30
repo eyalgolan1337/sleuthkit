@@ -365,7 +365,8 @@ AC_CONFIG_FILES([
     case-uco/java/Makefile
     unit_tests/Makefile
     unit_tests/base/Makefile
-    unit_tests/fs/Makefile])
+    unit_tests/fs/Makefile
+    unit_tests/pool/Makefile])
 
 AC_OUTPUT
 

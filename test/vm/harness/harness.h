@@ -22,9 +22,14 @@ namespace tskval {
 struct HarnessOptions {
     std::vector<std::string> images; // one image, or the segments of one
     std::string output;              // Manifest file; empty: standard output
-    uint64_t offset = 0;             // file system offset in bytes
-    unsigned partition = 0; // 1-based, among allocated partitions; 0: none
-    bool has_offset = false;
+    // Where the file system, or the pool, starts: allocated partitions
+    // (1-based, in volume-system order) or byte offsets, never both. None:
+    // offset 0. Several are the members of one pool, in this order.
+    std::vector<unsigned> partitions;
+    std::vector<uint64_t> offsets;
+    // The pool volume to read, numbered as the fstools' -B: pool volume
+    // index + 1. 0: no pool, the file system is at the place above.
+    uint64_t pool_volume = 0;
 };
 
 // Exit status of tsk-harness.
@@ -46,10 +51,11 @@ bool parse_harness_args(const std::vector<std::string> &args,
 Entry entry_from_meta(const std::string &path, const TSK_FS_META &meta);
 
 // Opens the image read-only, finds the file system (in the given partition,
-// at the given offset, or at offset 0), walks every allocated entry from the
-// root and hashes every regular file. Writes the Manifest to `out`, or an
-// !error Manifest if the image, volume system, partition or file system
-// cannot be opened. Problems go to `err`. Returns a HarnessExit.
+// at the given offset, or at offset 0; or in the given volume of the pool
+// whose members are there), walks every allocated entry from the root and
+// hashes every regular file. Writes the Manifest to `out`, or an !error
+// Manifest if the image, volume system, partition, pool, pool volume or file
+// system cannot be opened. Problems go to `err`. Returns a HarnessExit.
 int run_harness(
     const HarnessOptions &opts, std::ostream &out, std::ostream &err);
 

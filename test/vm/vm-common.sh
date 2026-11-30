@@ -8,6 +8,8 @@ TSK_VM_NAME=tsk-xfs-alma9
 TSK_VM_DIR=${TSK_VM_DIR:-$HOME/vmware/$TSK_VM_NAME}
 TSK_VM_VMX=$TSK_VM_DIR/$TSK_VM_NAME.vmx
 TSK_VM_VMDK=$TSK_VM_DIR/$TSK_VM_NAME.vmdk
+# The second disk (sdb in the guest): the LVM volume group (#65).
+TSK_VM_VMDK_LVM=$TSK_VM_DIR/$TSK_VM_NAME-lvm.vmdk
 
 # AlmaLinux 9.9 minimal ISO, pinned by the SHA-256 published in
 # https://repo.almalinux.org/almalinux/9.9/isos/x86_64/CHECKSUM
@@ -28,11 +30,11 @@ vm_die() {
 
 vm_vmrun() { vmrun -T ws "$@"; }
 
-# Print the createType of the VM's .vmdk (monolithicSparse for one thin, single-file disk).
-# A single-file .vmdk embeds its text descriptor near the start, so only the first 64 KiB
-# are read, not the whole multi-GB disk.
+# Print the createType of a .vmdk (default: the system disk's; monolithicSparse for one
+# thin, single-file disk). A single-file .vmdk embeds its text descriptor near the start,
+# so only the first 64 KiB are read, not the whole multi-GB disk.
 vm_vmdk_create_type() {
-    head -c 65536 "$TSK_VM_VMDK" 2>/dev/null | tr -d '\0' |
+    head -c 65536 "${1:-$TSK_VM_VMDK}" 2>/dev/null | tr -d '\0' |
         sed -n 's/^createType="\([^"]*\)".*/\1/p' | head -n1
 }
 

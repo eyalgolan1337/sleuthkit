@@ -44,3 +44,36 @@ sda6         /corpus/links/target.txt
 sda6         /corpus/links/sub/hard-2
 sda6         /corpus/owners/user-0640
 sda6         /lost+found
+
+# The LVM volumes with CLI tool checks (#65): the same Test corpus entries.
+tskvg-xfs        /
+tskvg-xfs        /corpus
+tskvg-xfs        /corpus/dirs/leaf
+tskvg-xfs        /corpus/files/empty
+tskvg-xfs        /corpus/files/small.txt
+tskvg-xfs        /corpus/files/multiblock.bin
+tskvg-xfs        /corpus/links/short-symlink
+tskvg-xfs        /corpus/links/target.txt
+tskvg-xfs        /corpus/links/sub/hard-2
+tskvg-xfs        /corpus/owners/user-0640
+tskvg-segmented  /
+tskvg-segmented  /corpus
+tskvg-segmented  /corpus/dirs/leaf
+tskvg-segmented  /corpus/files/empty
+tskvg-segmented  /corpus/files/small.txt
+tskvg-segmented  /corpus/files/multiblock.bin
+tskvg-segmented  /corpus/links/short-symlink
+tskvg-segmented  /corpus/links/target.txt
+tskvg-segmented  /corpus/links/sub/hard-2
+tskvg-segmented  /corpus/owners/user-0640
+tskvg-control    /
+tskvg-control    /corpus
+tskvg-control    /corpus/dirs/leaf
+tskvg-control    /corpus/files/empty
+tskvg-control    /corpus/files/small.txt
+tskvg-control    /corpus/files/multiblock.bin
+tskvg-control    /corpus/links/short-symlink
+tskvg-control    /corpus/links/target.txt
+tskvg-control    /corpus/links/sub/hard-2
+tskvg-control    /corpus/owners/user-0640
+tskvg-control    /lost+found

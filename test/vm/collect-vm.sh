@@ -12,12 +12,15 @@
 # (with the CLI tool checks' file-system summary and stat records), flush the
 # block-device cache and drop page caches, check the corpus's XFS formats, the
 # Guest-side run on /dev/sdN and its CLI tool checks, the Host-side run on the
-# .vmdk and its CLI tool checks, unfreeze. Results go to RUN_DIR/vm/ for gate
-# 3, which compares them in the devcontainer. Before the Strict checks, it
-# runs the Best-effort check of / and /boot for gate 4 (README "Gate 4:
-# Best-effort checks"): Ground truth, the Guest-side run and the Host-side
-# run, with no freeze and no cache flush. Then it stops the VM, unless
-# --keep-running is given.
+# .vmdk and its CLI tool checks, unfreeze. An LVM volume of the second disk
+# (#65) is read as a pool volume of /dev/sdb and of the second .vmdk, its
+# number taken from LVM's metadata first (pool-volume). Results go to
+# RUN_DIR/vm/ for gate 3, which compares them in the devcontainer. Before the
+# Strict checks, it runs the Best-effort check of /, /boot and one LVM volume
+# for gate 4 (README "Gate 4: Best-effort checks"): Ground truth, the
+# Guest-side run and the Host-side run, with no freeze and no cache flush.
+# After them, the VM cross-check of the LVM Fixture images (README "LVM
+# fixture images"). Then it stops the VM, unless --keep-running is given.
 #
 # The Host-side run uses the harness of the normal devcontainer build
 # (build/vm-tools/tsk-harness; test/vm/host-build.sh builds it) in a one-off
@@ -44,6 +47,9 @@
 #                                  gate 3's fsstat checks of PART expect VALUE
 #                                  for FIELD instead of the guest's value
 #                                  (e.g. sda6:block-size=2048)
+#   TSK_VALIDATE_LVM_FIXTURES=DIR  cross-check the LVM Fixture images in DIR
+#                                  instead of test/vm/fixtures/lvm (e.g. one
+#                                  lvm-fixtures.py build --break wrote)
 #   TSK_VALIDATE_WRONG_EXPECTED=PART:TOOL:SPEC
 #                                  gate 3's TOOL checks of PART (ils, ifind,
 #                                  blkls) get check-tool --override SPEC: an
@@ -76,6 +82,7 @@ BREAK=${TSK_VALIDATE_BREAK:-}
 PAUSE=${TSK_VALIDATE_FROZEN_PAUSE:-}
 WRONG_SUMMARY=${TSK_VALIDATE_WRONG_SUMMARY:-}
 WRONG_EXPECTED=${TSK_VALIDATE_WRONG_EXPECTED:-}
+LVM_FIXTURES_DIR=${TSK_VALIDATE_LVM_FIXTURES:-$REPO/test/vm/fixtures/lvm}
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
@@ -198,28 +205,56 @@ else
     printf 'one-off containers of the devcontainer image %s, reading %s\n' "$HOST_IMAGE" "$TSK_VM_VMDK" >"$OUT/host.txt"
 fi
 
+# The pool volume number of each LVM volume in this run (pool_volume_step).
+declare -A POOL_VOLUME=()
+
+# host_where <partition>: what a Host-side run reads, one per line: the
+# .vmdk, the partition(s) of it, and, for an LVM volume, --pool-volume N.
+# The guest's sdaN is the Nth partition of the system disk's .vmdk; an LVM
+# volume is a pool volume of the second .vmdk, at its members' partitions.
+host_where() {
+    if vm_is_lvm "$1"; then
+        printf '%s\n' "$TSK_VM_VMDK_LVM" "${LVM_MEMBERS[$1]}" --pool-volume "${POOL_VOLUME[$1]:-}"
+    else
+        printf '%s\n' "$TSK_VM_VMDK" "${1#sda}"
+    fi
+}
+
+# host_where_error <partition>: why the Host-side runs of the partition
+# can't happen, if they can't.
+host_where_error() {
+    if [[ -n $HOST_ERR ]]; then
+        echo "$HOST_ERR"
+    elif vm_is_lvm "$1" && [[ ! -f $TSK_VM_VMDK_LVM ]]; then
+        echo "no .vmdk of the LVM disk at $TSK_VM_VMDK_LVM (rebuild the VM with test/vm/build-vm.sh)"
+    elif vm_is_lvm "$1" && [[ -z ${POOL_VOLUME[$1]:-} ]]; then
+        echo "the pool volume number of $1 is not known (see the step pool-volume of the Guest side)"
+    fi
+}
+
 # host_run <partition> [<result dir>]: the Host-side run of the partition, in
-# a one-off container. The guest's sdaN is the Nth partition of the .vmdk.
-# Results in the result directory (default strict-host/<partition>/, the
-# Strict check's), like a guest step's.
+# a one-off container. Results in the result directory (default
+# strict-host/<partition>/, the Strict check's), like a guest step's.
 host_run() {
-    local part=$1 dir=${2:-$OUT/strict-host/$1} rc start
+    local part=$1 dir=${2:-$OUT/strict-host/$1} rc start err image where pool=()
     mkdir -p "$dir"
     : >"$dir/steps.tsv"
     start=$SECONDS
-    if [[ -n $HOST_ERR ]]; then
-        echo "$HOST_ERR" >"$dir/host-run.log"
+    err=$(host_where_error "$part")
+    { read -r image; read -r where; mapfile -t pool; } < <(host_where "$part")
+    if [[ -n $err ]]; then
+        echo "$err" >"$dir/host-run.log"
         rc=125
     else
-        log "Host-side run: $TSK_VM_VMDK, partition ${part#sda}"
+        log "Host-side run: $image, partition $where${pool[1]:+, pool volume ${pool[1]}}"
         HOST_CONTAINER=tsk-validate-host-$$-$part
         timeout --foreground "$STEP_TIMEOUT" docker run --rm --init --name "$HOST_CONTAINER" \
             --network none --user "$(id -u):$(id -g)" --workdir "$REPO" \
             --mount "type=bind,source=$REPO,target=$REPO,readonly" \
             --mount "type=bind,source=$TSK_VM_DIR,target=$TSK_VM_DIR,readonly" \
             --mount "type=bind,source=$dir,target=$dir" \
-            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" "$dir/host.manifest" "${part#sda}" \
-            "$TSK_VM_VMDK" "$TSK_VM_DIR" "$REPO" >"$dir/host-run.log" 2>&1
+            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" "${pool[@]}" "$dir/host.manifest" "$where" \
+            "$image" "$TSK_VM_DIR" "$REPO" >"$dir/host-run.log" 2>&1
         rc=$?
         if ((rc == 124)); then
             echo "timed out after ${STEP_TIMEOUT}s" >>"$dir/host-run.log"
@@ -240,10 +275,13 @@ host_run() {
 host_tools() {
     local part=$1 dir=$OUT/strict-host/$1 gt=$OUT/strict-guest/$1 rc start
     local gout=$GUEST_DIR/out/$1 log=$OUT/strict-host/$1/tool-steps/host-tools.log
+    local err image where pool=()
     mkdir -p "$dir/tools" "$dir/tool-steps"
     start=$SECONDS
-    if [[ -n $HOST_ERR ]]; then
-        echo "$HOST_ERR" >"$log"
+    err=$(host_where_error "$part")
+    { read -r image; read -r where; mapfile -t pool; } < <(host_where "$part")
+    if [[ -n $err ]]; then
+        echo "$err" >"$log"
         rc=125
     elif ! fetch "$gout/ground-truth.manifest" "$gt/ground-truth.manifest" ||
         ! fetch "$gout/stat.txt" "$gt/stat.txt" ||
@@ -251,7 +289,7 @@ host_tools() {
         echo "could not fetch Ground truth from the guest (see capture-tools)" >"$log"
         rc=125
     else
-        log "CLI tool checks, Host side: $TSK_VM_VMDK, partition ${part#sda}"
+        log "CLI tool checks, Host side: $image, partition $where${pool[1]:+, pool volume ${pool[1]}}"
         HOST_CONTAINER=tsk-validate-host-tools-$$-$part
         timeout --foreground "$STEP_TIMEOUT" docker run --rm --init --name "$HOST_CONTAINER" \
             --network none --user "$(id -u):$(id -g)" --workdir "$REPO" \
@@ -259,8 +297,8 @@ host_tools() {
             --mount "type=bind,source=$TSK_VM_DIR,target=$TSK_VM_DIR,readonly" \
             --mount "type=bind,source=$gt,target=$gt,readonly" \
             --mount "type=bind,source=$dir/tools,target=$dir/tools" \
-            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" --tools "$gt" "$dir/tools" "${part#sda}" \
-            "$TSK_VM_VMDK" "$TSK_VM_DIR" "$REPO" >"$log" 2>&1
+            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" --tools "$gt" "${pool[@]}" "$dir/tools" \
+            "$where" "$image" "$TSK_VM_DIR" "$REPO" >"$log" 2>&1
         rc=$?
         if ((rc == 124)); then
             echo "timed out after ${STEP_TIMEOUT}s" >>"$log"
@@ -290,12 +328,52 @@ fetch() { # fetch <guest-file> <host-file>
     gssh "$STEP_TIMEOUT" cat "$1" >"$2"
 }
 
+# pool_volume_step <partition> <dir>: for an LVM volume, the guest's
+# pool-volume step, which reads the volume's -B number from LVM's metadata;
+# it is kept in POOL_VOLUME and <dir>/pool-volume. Nothing for a partition.
+pool_volume_step() {
+    local part=$1 dir=$2 n
+    vm_is_lvm "$part" || return 0
+    step "$dir" pool-volume "$LVM_VG" "$(vm_lv_name "$part")" || return 1
+    n=$(sed -nE 's/^pool volume: .* is volume ([0-9]+)$/\1/p' "$dir/pool-volume.log")
+    [[ $n =~ ^[0-9]+$ ]] || return 1
+    POOL_VOLUME[$part]=$n
+    echo "$n" >"$dir/pool-volume"
+}
+
+# guest_read <partition>: what a Guest-side run reads, one per line: the
+# device, then the harness's options. A partition is its own /dev/sdaN; an
+# LVM volume is a pool volume of /dev/sdb, at its members' partitions.
+guest_read() {
+    local m members
+    if vm_is_lvm "$1"; then
+        echo "/dev/$LVM_DISK"
+        IFS=, read -r -a members <<<"${LVM_MEMBERS[$1]}"
+        for m in "${members[@]}"; do printf '%s\n' --partition "$m"; done
+        printf '%s\n' --pool-volume "${POOL_VOLUME[$1]}"
+    else
+        echo "/dev/$1"
+    fi
+}
+
+# guest_tools_where <partition>: run-tools's arguments after DEV and DIR: none
+# for a partition, the member and the -B number for an LVM volume.
+guest_tools_where() {
+    vm_is_lvm "$1" && printf '%s\n' "${LVM_MEMBERS[$1]}" "${POOL_VOLUME[$1]}"
+    return 0
+}
+
 # strict_check <partition> <mount point>: the Strict check sequence. The
 # guest's steps go to strict-guest/<partition>/, the Host-side run's to
 # strict-host/<partition>/.
 strict_check() {
-    local part=$1 mnt=$2 dev=/dev/$1 dir=$OUT/strict-guest/$1 gout=$GUEST_DIR/out/$1
-    local break_path= rc spots walk_spots tdir=$dir/tool-steps
+    local part=$1 mnt=$2 dev dir=$OUT/strict-guest/$1 gout=$GUEST_DIR/out/$1
+    local break_path= rc spots walk_spots tdir=$dir/tool-steps target=() tools_where=()
+    local flush_devs tools=
+    dev=$(vm_fs_device "$part")
+    flush_devs=("$dev")
+    vm_is_lvm "$part" && flush_devs+=("/dev/$LVM_DISK")
+    vm_tool_checks "$part" && tools=1
     mkdir -p "$dir" "$tdir"
     : >"$dir/steps.tsv"
     # The CLI tool checks' guest steps, apart from the harness's.
@@ -315,6 +393,9 @@ strict_check() {
     [[ $BREAK == "$part":* ]] && break_path=${BREAK#*:}
 
     step "$dir" check-mount "$dev" "$mnt" || return 0
+    pool_volume_step "$part" "$dir" || return 0
+    mapfile -t target < <(guest_read "$part")
+    mapfile -t tools_where < <(guest_tools_where "$part")
     gssh "$STEP_TIMEOUT" sh -c "rm -rf $gout && mkdir -p $gout" || return 0
     step "$dir" corpus "$mnt" "$(corpus_large_size "$part")" \
         "$(corpus_churn_files "$part")" "$gout/corpus-deleted.txt" || return 0
@@ -330,19 +411,19 @@ strict_check() {
         return 0
     fi
     if step "$dir" capture "$mnt" "$gout/ground-truth.manifest" || (($? == 1)); then
-        step "$tdir" capture-tools "$mnt" "$dev" "$gout" "${spots[@]}"
+        [[ -n $tools ]] && step "$tdir" capture-tools "$mnt" "$dev" "$gout" "${spots[@]}"
         if [[ -n $break_path ]]; then
             BROKEN=1
             step "$dir" break
         fi
-        if step "$dir" flush "$dev"; then
+        if step "$dir" flush "${flush_devs[@]}"; then
             step "$dir" corpus-formats "$mnt" "$dev" "$(corpus_churn_files "$part")"
-            step "$tdir" capture-walks "$mnt" "$dev" "$gout" "${walk_spots[@]}"
-            step "$dir" run "$dev" "$gout/guest.manifest"
-            step "$tdir" run-tools "$dev" "$gout"
+            [[ -n $tools ]] && step "$tdir" capture-walks "$mnt" "$dev" "$gout" "${walk_spots[@]}"
+            step "$dir" run "${target[0]}" "$gout/guest.manifest" "${target[@]:1}"
+            [[ -n $tools ]] && step "$tdir" run-tools "${target[0]}" "$gout" "${tools_where[@]}"
         fi
         host_run "$part"
-        host_tools "$part"
+        [[ -n $tools ]] && host_tools "$part"
         if [[ -n $PAUSE ]]; then
             log "test hook: waiting ${PAUSE}s with $mnt frozen"
             sleep "$PAUSE"
@@ -407,14 +488,17 @@ best_effort_check() {
 # output dir>: the steps of best_effort_check; stops at the first step that
 # leaves nothing to compare.
 best_effort_steps() {
-    local part=$1 mnt=$2 dir=$3 host_dir=$4 gout=$5 dev=/dev/$1
+    local part=$1 mnt=$2 dir=$3 host_dir=$4 gout=$5 dev target=()
+    dev=$(vm_fs_device "$part")
     step "$dir" check-mount "$dev" "$mnt" || return 0
+    pool_volume_step "$part" "$dir" || return 0
+    mapfile -t target < <(guest_read "$part")
     gssh "$STEP_TIMEOUT" sh -c "rm -rf $gout && mkdir -p $gout" || return 0
     guest_time "$dir/gt-start-time"
     # 1: Ground truth is incomplete (an entry vanished while it was read);
     # gate 4 reports it, and the comparison still runs.
     step "$dir" capture-fs "$mnt" "$gout/ground-truth.manifest" || (($? == 1)) || return 0
-    step "$dir" run "$dev" "$gout/guest.manifest"
+    step "$dir" run "${target[0]}" "$gout/guest.manifest" "${target[@]:1}"
     guest_time "$dir/run-time"
     host_run "$part" "$host_dir"
     guest_time "$host_dir/run-time"
@@ -432,6 +516,40 @@ for entry in "${STRICT_PARTITIONS[@]}"; do
     read -r part mnt <<<"$entry"
     strict_check "$part" "$mnt"
 done
+
+# --- The LVM Fixture images in real LVM (gate 3, #65). ---
+# lvm_fixtures_check: copies the Fixture images (.img.xz) and their records
+# to the guest, and has the guest attach each fixture on read-only loop
+# devices, list its volumes and hash the ones it can activate
+# (tsk-validate.sh lvm-fixture). Gate 3 compares that with the records. The
+# results go to lvm-fixtures/<fixture>.txt, the source directory to
+# lvm-fixtures/source.
+lvm_fixtures_check() {
+    local dir=$OUT/lvm-fixtures gdir=$GUEST_DIR/lvm-fixtures files=() rec name rc start
+    mkdir -p "$dir"
+    : >"$dir/steps.tsv"
+    printf '%s\n' "$LVM_FIXTURES_DIR" >"$dir/source"
+    log "LVM Fixture images in real LVM: $LVM_FIXTURES_DIR"
+    if ! mapfile -t files < <(cd "$LVM_FIXTURES_DIR" && ls -- *.img.xz *.volumes) || ((${#files[@]} == 0)); then
+        echo "no Fixture images in $LVM_FIXTURES_DIR" >"$dir/copy.log"
+        printf 'copy\t1\t0\n' >>"$dir/steps.tsv"
+        return 0
+    fi
+    if ! tar -C "$LVM_FIXTURES_DIR" -c -- "${files[@]}" |
+        gssh "$STEP_TIMEOUT" sh -c "rm -rf $gdir && mkdir -p $gdir && tar -x -C $gdir" >"$dir/copy.log" 2>&1; then
+        printf 'copy\t1\t0\n' >>"$dir/steps.tsv"
+        return 0
+    fi
+    for rec in "$LVM_FIXTURES_DIR"/*.volumes; do
+        name=$(basename "$rec" .volumes)
+        start=$SECONDS
+        run_guest_step "$STEP_TIMEOUT" lvm-fixture "$gdir" "$name" >"$dir/$name.txt" 2>"$dir/$name.err"
+        rc=$?
+        printf '%s\t%s\t%s\n' "$name" "$rc" $((SECONDS - start)) >>"$dir/steps.tsv"
+    done
+    gssh "$STEP_TIMEOUT" rm -rf "$gdir"
+}
+lvm_fixtures_check
 
 status ok
 log "done"

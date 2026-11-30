@@ -101,11 +101,16 @@ gate3_strict_guest() {
         *) item_fail "$mnt ($part): step $name failed (exit $rc): $(tail -n1 "$dir/$name.log")"; ok= ;;
         esac
     done <"$dir/steps.tsv"
-    for name in check-mount corpus freeze capture flush corpus-formats run unfreeze; do
+    local required=(check-mount corpus freeze capture flush corpus-formats run unfreeze)
+    vm_is_lvm "$part" && required=(pool-volume "${required[@]}")
+    for name in "${required[@]}"; do
         grep -q "^$name"$'\t' "$dir/steps.tsv" && continue
         item_fail "$mnt ($part): step $name did not run"
         ok=
     done
+    if [[ -s $dir/pool-volume ]]; then
+        item_note "$mnt ($part): read as pool volume $(<"$dir/pool-volume") (-B) of the volume group $LVM_VG, members: partition(s) ${LVM_MEMBERS[$part]} of /dev/$LVM_DISK and of the LVM disk's .vmdk"
+    fi
     if [[ ! -s $dir/ground-truth.manifest || ! -s $dir/guest.manifest ]]; then
         item_fail "$mnt ($part): no Manifest to compare (Ground truth or the Guest-side run is missing)"
         return 1
@@ -212,6 +217,57 @@ gate3_tool() {
     ((rc == 0))
 }
 
+# The VM cross-check of the LVM Fixture images (#65): what the guest's real
+# LVM tools saw on each fixture (collect-vm.sh, tsk-validate.sh lvm-fixture)
+# against the generator's record: every volume listed with its size, every
+# visible openable volume activated with the recorded content hash.
+gate3_lvm_fixtures() {
+    local dir=$RUN_DIR/vm/lvm-fixtures src name rc secs line ok=1 rec
+    local committed=$PWD/test/vm/fixtures/lvm
+    vm_require_collected || return 1
+    if [[ ! -f $dir/steps.tsv ]]; then
+        item_fail "the LVM Fixture images were not checked: the collection of the VM's results stopped before them"
+        return 1
+    fi
+    src=$(<"$dir/source")
+    if [[ $src != "$committed" ]]; then
+        item_warn "test hook: the Fixture images came from $src (TSK_VALIDATE_LVM_FIXTURES), not $committed"
+    fi
+    echo "== steps (fixture, exit status, seconds)"
+    cat "$dir/steps.tsv"
+    if grep -q '^copy'$'\t' "$dir/steps.tsv"; then
+        item_fail "could not copy the Fixture images to the guest: $(tail -n1 "$dir/copy.log")"
+        return 1
+    fi
+    for rec in "$src"/*.volumes; do
+        name=$(basename "$rec" .volumes)
+        if ! IFS=$'\t' read -r _ rc secs < <(grep "^$name"$'\t' "$dir/steps.tsv"); then
+            item_fail "$name: not checked in the guest"
+            ok=
+            continue
+        fi
+        echo "== $name (exit status $rc, ${secs}s)"
+        cat "$dir/$name.txt" "$dir/$name.err"
+        while IFS=$'\t' read -r _ line; do
+            item_warn "$name: LVM said: $line"
+        done < <(grep '^warning'$'\t' "$dir/$name.txt")
+        if ((rc != 0)); then
+            item_fail "$name: the guest's step failed (exit $rc): $(tail -n1 "$dir/$name.err")"
+            ok=
+            [[ -s $dir/$name.txt ]] || continue
+        fi
+        echo "== comparison with $rec"
+        while IFS= read -r line; do
+            echo "$line"
+            case $line in
+            'OK   '*) item_note "${line#OK   }" ;;
+            'FAIL '*) item_fail "${line#FAIL }"; ok= ;;
+            esac
+        done < <(test/vm/fixtures/lvm/lvm-fixtures.py vm-compare "$name" "$dir/$name.txt" --record "$rec" 2>&1)
+    done
+    [[ -n $ok ]]
+}
+
 gate_3() {
     gate_begin 3 "Strict checks"
     run_check vm "Validation VM and the static guest tools" gate3_vm
@@ -226,6 +282,7 @@ gate_3() {
     local tool side
     for entry in "${STRICT_PARTITIONS[@]}"; do
         read -r part mnt <<<"$entry"
+        vm_tool_checks "$part" || continue
         for side in guest host; do
             for tool in "${TOOL_CHECKS[@]}"; do
                 run_check "$tool-$side-$part" \
@@ -234,5 +291,6 @@ gate_3() {
             done
         done
     done
+    run_check lvm-fixtures "LVM fixture images in real LVM (Validation VM)" gate3_lvm_fixtures
     gate_end
 }

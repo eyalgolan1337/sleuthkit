@@ -19,7 +19,8 @@ namespace tskval {
 namespace {
 
 const char USAGE[] =
-    "Usage: tsk-harness [--partition N | --offset BYTES] [-o FILE] IMAGE...\n"
+    "Usage: tsk-harness [--partition N... | --offset BYTES...]\n"
+    "                   [--pool-volume N] [-o FILE] IMAGE...\n"
     "\n"
     "Writes a Manifest of the file system in a disk image (raw, .vmdk or any\n"
     "other format libtsk opens; several IMAGE arguments are the segments of\n"
@@ -34,6 +35,10 @@ const char USAGE[] =
     "                  without gaps, partition N is /dev/sdXN)\n"
     "  --offset BYTES  the file system starts BYTES bytes into the image\n"
     "                  (default: 0, the image is the file system)\n"
+    "  --pool-volume N read volume N of the pool that starts there instead,\n"
+    "                  numbered as the fstools' -B (pool volume index + 1);\n"
+    "                  several --partition or --offset options are then the\n"
+    "                  pool's members, in that order\n"
     "  -o FILE         write the Manifest to FILE instead of standard output\n"
     "  -h, --help      show this help\n";
 
@@ -114,6 +119,12 @@ struct VsCloser {
     void operator()(TSK_VS_INFO *p) const
     {
         tsk_vs_close(p);
+    }
+};
+struct PoolCloser {
+    void operator()(const TSK_POOL_INFO *p) const
+    {
+        tsk_pool_close(p);
     }
 };
 struct FsCloser {
@@ -287,7 +298,8 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
             help = true;
             return true;
         }
-        if (a == "-o" || a == "--offset" || a == "--partition") {
+        if (a == "-o" || a == "--offset" || a == "--partition" ||
+            a == "--pool-volume") {
             if (i + 1 >= args.size()) {
                 error = a + " needs a value";
                 return false;
@@ -302,8 +314,15 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
                     error = "--offset needs a number of bytes, not '" + v + "'";
                     return false;
                 }
-                opts.offset = n;
-                opts.has_offset = true;
+                opts.offsets.push_back(n);
+            }
+            else if (a == "--pool-volume") {
+                if (!parse_u64(v, n) || n == 0) {
+                    error =
+                        "--pool-volume needs a number from 1, not '" + v + "'";
+                    return false;
+                }
+                opts.pool_volume = n;
             }
             else {
                 if (!parse_u64(v, n) || n == 0 || n > 0xffffffffu) {
@@ -311,7 +330,7 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
                         "--partition needs a number from 1, not '" + v + "'";
                     return false;
                 }
-                opts.partition = static_cast<unsigned>(n);
+                opts.partitions.push_back(static_cast<unsigned>(n));
             }
         }
         else if (!a.empty() && a[0] == '-') {
@@ -322,8 +341,14 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
             opts.images.push_back(a);
         }
     }
-    if (opts.has_offset && opts.partition != 0) {
+    if (!opts.offsets.empty() && !opts.partitions.empty()) {
         error = "--partition and --offset exclude each other";
+        return false;
+    }
+    if ((opts.offsets.size() > 1 || opts.partitions.size() > 1) &&
+        opts.pool_volume == 0) {
+        error = "several --partition or --offset options are the members of "
+                "a pool: --pool-volume is missing";
         return false;
     }
     if (opts.images.empty()) {
@@ -376,34 +401,78 @@ run_harness(const HarnessOptions &opts, std::ostream &out, std::ostream &err)
     }
 
     std::unique_ptr<TSK_VS_INFO, VsCloser> vs;
+    std::unique_ptr<const TSK_POOL_INFO, PoolCloser> pool;
+    std::unique_ptr<TSK_IMG_INFO, ImgCloser> pool_img;
     std::unique_ptr<TSK_FS_INFO, FsCloser> fs;
-    if (opts.partition != 0) {
+    // Where the file system or the pool's members start, in bytes.
+    std::vector<TSK_OFF_T> starts;
+    starts.reserve(opts.offsets.size() + opts.partitions.size());
+    for (uint64_t off : opts.offsets) {
+        starts.push_back(static_cast<TSK_OFF_T>(off));
+    }
+    const TSK_VS_PART_INFO *found = nullptr;
+    if (!opts.partitions.empty()) {
         vs.reset(tsk_vs_open(img.get(), 0, TSK_VS_TYPE_DETECT));
         if (!vs) {
             return whole_run_error(out, err, "vs-open", tsk_error_text());
         }
-        const TSK_VS_PART_INFO *found = nullptr;
-        unsigned allocated = 0;
-        for (TSK_PNUM_T i = 0; i < vs->part_count && found == nullptr; ++i) {
-            const TSK_VS_PART_INFO *part = tsk_vs_part_get(vs.get(), i);
-            if (part != nullptr && (part->flags & TSK_VS_PART_FLAG_ALLOC) &&
-                ++allocated == opts.partition) {
-                found = part;
+        for (unsigned wanted : opts.partitions) {
+            found = nullptr;
+            unsigned allocated = 0;
+            for (TSK_PNUM_T i = 0; i < vs->part_count && found == nullptr;
+                ++i) {
+                const TSK_VS_PART_INFO *part = tsk_vs_part_get(vs.get(), i);
+                if (part != nullptr && (part->flags & TSK_VS_PART_FLAG_ALLOC) &&
+                    ++allocated == wanted) {
+                    found = part;
+                }
             }
+            if (found == nullptr) {
+                return whole_run_error(out, err, "partition",
+                    "no allocated partition " + std::to_string(wanted) +
+                        " (the volume system has " + std::to_string(allocated) +
+                        ")");
+            }
+            const TSK_OFF_T start =
+                static_cast<TSK_OFF_T>(found->start * vs->block_size);
+            err << "tsk-harness: partition " << wanted << " starts at byte "
+                << start << "\n";
+            starts.push_back(start);
         }
-        if (found == nullptr) {
-            return whole_run_error(out, err, "partition",
-                "no allocated partition " + std::to_string(opts.partition) +
-                    " (the volume system has " + std::to_string(allocated) +
-                    ")");
+    }
+    if (starts.empty()) {
+        starts.push_back(0);
+    }
+
+    if (opts.pool_volume != 0) {
+        err << "tsk-harness: pool volume " << opts.pool_volume
+            << ", members at bytes ";
+        for (size_t i = 0; i < starts.size(); ++i) {
+            err << (i ? ", " : "") << starts[i];
         }
-        err << "tsk-harness: partition " << opts.partition << " starts at byte "
-            << found->start * vs->block_size << "\n";
+        err << "\n";
+        std::vector<TSK_IMG_INFO *> members(starts.size(), img.get());
+        pool.reset(tsk_pool_open_img(static_cast<int>(members.size()),
+            members.data(), starts.data(), TSK_POOL_TYPE_DETECT));
+        if (!pool) {
+            return whole_run_error(out, err, "pool-open", tsk_error_text());
+        }
+        tsk_error_reset();
+        pool_img.reset(pool->get_img_info(
+            pool.get(), static_cast<TSK_DADDR_T>(opts.pool_volume)));
+        if (!pool_img) {
+            return whole_run_error(out, err, "pool-volume", tsk_error_text());
+        }
+        // Byte 0 of the volume is at the pool's offset in the pool image,
+        // where the fstools open it too.
+        fs.reset(tsk_fs_open_img(
+            pool_img.get(), pool->img_offset, TSK_FS_TYPE_DETECT));
+    }
+    else if (found != nullptr) {
         fs.reset(tsk_fs_open_vol(found, TSK_FS_TYPE_DETECT));
     }
     else {
-        fs.reset(tsk_fs_open_img(img.get(), static_cast<TSK_OFF_T>(opts.offset),
-            TSK_FS_TYPE_DETECT));
+        fs.reset(tsk_fs_open_img(img.get(), starts[0], TSK_FS_TYPE_DETECT));
     }
     if (!fs) {
         return whole_run_error(out, err, "fs-open", tsk_error_text());

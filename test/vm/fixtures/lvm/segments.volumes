@@ -1,0 +1,8 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image segments: a volume of four linear segments, out of order on disk, with gaps.
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_segments	NgNmgg-V1p8-kjaU-6rkd-hJgk-HYEv-z4vbyG	2048	24
+pv	pv0	segments.img	0	26214400	E0X1bI-zkvQ-gbyc-nfhg-AcPY-wljF-T9lP0k	24	mda
+lv	0	scattered	16777216	linear	visible	openable	1fc25fcff2919d8b9f40021d32b33b46547d93f2db4f254a4ac8316592f110e5	segments-scattered.manifest	0+4:pv0@16,4+4:pv0@2,8+4:pv0@20,12+4:pv0@8
+image	segments.img	26214400	f4b91c3d58830eadb33897909074a13916f811406a30196c56d6f43137deb7da

@@ -1,0 +1,8 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image partition: a physical volume in a GPT partition at 2 MiB (a non-zero pool offset).
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_partition	a8mtEF-lpOZ-pNI5-MUWV-A85p-OE09-8XpEZx	2048	8
+pv	pv0	partition.img	2097152	9437184	0fikIn-QCu9-jEhs-Ogd9-KQWy-9tpB-sBHAtQ	8	mda
+lv	0	inpart	8388608	linear	visible	openable	bf9bfffcc9b6f987d5219daaa523adae05d59fa61b39f248431eaaa736de4e7f	partition-inpart.manifest	0+8:pv0@0
+image	partition.img	12582912	1384cf4a90bde39d1ef55ed498d02e5c5a3e3bec3e507009633c381fcab05a47

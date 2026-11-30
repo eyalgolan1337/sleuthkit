@@ -5,11 +5,18 @@
 
 # Strict checks: "partition mount-point", one per file system. The partition
 # name is the /dev name in the guest, and the name used in the Known failure
-# list. / and /boot get Best-effort checks instead (gate 4).
+# list. / and /boot get Best-effort checks instead (gate 4). The LVM volumes
+# on the second disk (#65) are named after their device-mapper device,
+# /dev/mapper/<name> (see LVM_MEMBERS).
 STRICT_PARTITIONS=(
     "sda4 /data"
     "sda5 /data-compat"
     "sda6 /control"
+    "tskvg-xfs /lvm/xfs"
+    "tskvg-control /lvm/control"
+    "tskvg-segmented /lvm/segmented"
+    "tskvg-spanning /lvm/spanning"
+    "tskvg-striped /lvm/striped"
 )
 
 # Best-effort checks (gate 4): "partition mount-point", for the file systems
@@ -18,11 +25,48 @@ STRICT_PARTITIONS=(
 BEST_EFFORT_PARTITIONS=(
     "sda2 /boot"
     "sda3 /"
+    "tskvg-segmented /lvm/segmented"
 )
 VOLATILE_PATHS_DIR=test/vm/volatile-paths
 
 # The Control file system.
 CONTROL_PARTITION=sda6
+
+# The LVM volumes (#65): the logical volumes of the volume group tskvg on the
+# second disk, /dev/sdb (test/vm/kickstart/ks.cfg.in), whose .vmdk is
+# TSK_VM_VMDK_LVM. TSK reads them as the fstools do (-o, -B): the volume group
+# is a pool, opened at its members, the partitions of sdb listed here (comma-
+# separated), and the volume is its pool volume -B (pool volume index + 1),
+# which the guest reads from LVM's own metadata in each run (tsk-validate.sh
+# pool-volume). The fstools take one member, so only the volumes on one
+# physical volume get CLI tool checks. The thin volume isn't checked (#64).
+LVM_DISK=sdb
+LVM_VG=tskvg
+declare -gA LVM_MEMBERS=(
+    [tskvg-xfs]=1
+    [tskvg-control]=1
+    [tskvg-segmented]=1
+    [tskvg-spanning]=1,2
+    [tskvg-striped]=1,2
+)
+
+# vm_is_lvm <partition>: true for an LVM volume.
+vm_is_lvm() { [[ -n ${LVM_MEMBERS[$1]:-} ]]; }
+
+# vm_fs_device <partition>: the guest's block device of the file system:
+# /dev/sdaN, or the volume's /dev/mapper/<name>.
+vm_fs_device() {
+    if vm_is_lvm "$1"; then echo "/dev/mapper/$1"; else echo "/dev/$1"; fi
+}
+
+# vm_lv_name <partition>: the logical volume's name in the volume group.
+vm_lv_name() { echo "${1#"$LVM_VG"-}"; }
+
+# vm_tool_checks <partition>: true if the partition gets the CLI tool checks:
+# every Strict check partition, but an LVM volume only on one member.
+vm_tool_checks() {
+    ! vm_is_lvm "$1" || [[ ${LVM_MEMBERS[$1]} != *,* ]]
+}
 
 # The Test corpus (test/vm/corpus/, #19) is generated in <mount>/corpus on
 # every Strict check partition. corpus_large_size <partition> prints the size
@@ -33,6 +77,11 @@ corpus_large_size() {
     sda4) echo 1G ;;
     sda5) echo 512M ;;
     sda6) echo 256M ;;
+    tskvg-xfs) echo 256M ;;        # 768 MiB
+    tskvg-control) echo 128M ;;    # 512 MiB
+    tskvg-segmented) echo 192M ;;  # 448 MiB, five segments
+    tskvg-spanning) echo 160M ;;   # 384 MiB, both physical volumes
+    tskvg-striped) echo 128M ;;    # 320 MiB, two stripes
     *) return 1 ;;
     esac
 }
@@ -46,6 +95,7 @@ corpus_churn_files() {
     case $1 in
     sda4 | sda5) echo 17000 ;;
     sda6) echo 0 ;;
+    tskvg-*) echo 0 ;; # the churn's formats are covered on sda4 and sda5
     *) return 1 ;;
     esac
 }
@@ -54,7 +104,7 @@ corpus_churn_files() {
 KNOWN_FAILURES=test/vm/known-failures.txt
 
 # The static guest build's binaries (test/vm/guest-build.sh), in build/guest-static/bin.
-GUEST_TOOLS=(fls icat fsstat istat ils ifind blkls tsk-harness capture-ground-truth
+GUEST_TOOLS=(fls icat fsstat istat ils ifind blkls mmls tsk-harness capture-ground-truth
     tsk-corpus check-tool)
 
 # The CLI tool checks of each Strict check (gate 3): one check per tool and
@@ -74,6 +124,7 @@ vm_comparisons() {
         read -r part _ <<<"$entry"
         for side in guest host; do
             pairs+=("strict-$side:$part")
+            vm_tool_checks "$part" || continue
             for tool in "${TOOL_CHECKS[@]}"; do
                 pairs+=("$tool-$side:$part")
             done

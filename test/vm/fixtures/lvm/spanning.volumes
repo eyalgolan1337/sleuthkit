@@ -1,0 +1,12 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image spanning: two physical volumes: a linear volume spanning both, and one volume on each.
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_spanning	oDX6u8-ddjC-ro2t-Aqf1-sa8G-2hMr-DS4gSC	2048	32
+pv	pv0	spanning-pv0.img	0	17825792	KQzyZC-hcI3-ZpGB-oBmU-cUXc-svm9-aaLMk2	16	mda
+pv	pv1	spanning-pv1.img	0	17825792	JZRgSJ-KFyq-0bNV-zdH1-Pr9e-oszs-t980Xh	16	mda
+lv	0	onpv0	8388608	linear	visible	openable	30129d4b3f0c6be7bf71c597e28b10fa1879aec472bcfba5451066a5e1fe7b14	spanning-onpv0.manifest	0+8:pv0@0
+lv	1	span	16777216	linear	visible	openable	b9eeaa7a19a798d25b484db003ae960105335020104f1f53bda128ea35d620a6	spanning-span.manifest	0+8:pv0@8,8+8:pv1@0
+lv	2	onpv1	8388608	linear	visible	openable	95ada138a07fe1fa44927a92333cb4c540e5bba6f516079faac30c2ab3fb3fe7	spanning-onpv1.manifest	0+8:pv1@8
+image	spanning-pv0.img	17825792	fcd0a0985f067c057f8f93d2c6490876298c569ae50f7c4f8a4df4b99fffe253
+image	spanning-pv1.img	17825792	d090719c52dccbd1089eb36b53948e06cb86faba2d59476eee55c97af16e4653

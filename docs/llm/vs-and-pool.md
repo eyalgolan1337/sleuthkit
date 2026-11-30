@@ -287,6 +287,30 @@ The macros come from the generated `tsk/tsk_config.h` via `tsk/base/tsk_base_i.h
 - **New pool type.** Derive from `TSKPool`, wrap it in a `TSKPoolCompat<T>` subclass that fills `vol_list` and implements `poolstat` and `getImageInfo`, then add it to `tsk_pool_open_img`, `pool_type_table` in `pool_types.cpp`, and `TSK_POOL_TYPE_ENUM`, and the sources to `libtskpool_la_SOURCES` in `tsk/pool/Makefile.am` and to `win32/libtsk/libtsk.vcxproj`. Fill `vol_list` in the compat constructor (as `APFSPoolCompat::init_volumes` does) and set `num_vols` to match, or callers cannot enumerate volumes. `TskAuto::findFilesInPool` (`tsk/auto/auto.cpp`) branches on `pool->ctype` and needs a matching case.
 - The top-level `Makefile.am` installs `tsk/pool/lvm_pool_compat.hpp` (and the other pool `.hpp` files), but `lvm_pool_compat.hpp` includes `tsk/base/tsk_base_i.h` and `tsk_lvm.hpp`, neither of which is installed. Treat the pool C++ headers as internal; external code should use the C API.
 
+## Unit tests (`unit_tests/pool/`)
+
+The pool layer's CppUnit tests are one program, `test_pool`, run by `make check` (when `unit_tests/` is built, see `build-and-test.md`, "Tests") and directly as `unit_tests/pool/test_pool` from any directory, with the same suite filter as `test_fs` (`test_pool LvmOpenTest`). They use the public API only (`<tsk/libtsk.h>`), as a convention.
+
+| File | Contents |
+| --- | --- |
+| `test_pool.cpp` | `main`: every fixture in the CppUnit registry, or the suites whose names contain the argument |
+| `lvm_fixture.h`, `lvm_fixture.cpp` | `pooltest::read_fixture_record`: the record of an LVM Fixture image (`<fixture>.volumes`: the volume group, each physical volume with its image and pool offset, each logical volume in metadata order with its size, type, hidden and openable flags, content hash and Manifest, each image), and `lvm_fixture_names` |
+| `lvm_fixture_test.cpp` | The record reader on hand-made records (every field; malformed ones rejected), and every committed record with its unpacked images and Manifests |
+| `lvm_open_test.cpp` | Each physical volume of each Fixture image opened at its pool offset with `tsk_pool_open_img_sing`, and the members of each two-member volume group together with `tsk_pool_open_img`, autodetected and as `TSK_POOL_TYPE_LVM`. Until #66 they assert today's result: NULL with `TSK_ERR_POOL_UNSUPTYPE` |
+| `pool_test_data.h` | `pooltest::data_path`: where the test data is |
+
+**Test data.** Before the tests run, `make check` unpacks into the build directory, which `test_pool` finds through `POOL_TEST_DATA_DIR`: `lvm/` holds the LVM Fixture images, their records and their ext4 volumes' Manifests from `test/vm/fixtures/lvm/` (see `test/vm/README.md`, "LVM fixture images"); `xfs/v5.manifest` is the Manifest of the XFS volume of the fixture `single`, which its record names as `../xfs/v5.manifest`. A record names files by their uncompressed names. The images are sparse.
+
+| Fixture | Physical volumes | Logical volumes (metadata order) |
+| --- | --- | --- |
+| `single` | one, whole disk | `xfs` (one segment: the XFS Fixture image `v5`), `ext4` |
+| `segments` | one, whole disk | `scattered`: four linear segments, out of order on disk, with gaps |
+| `spanning` | two | `onpv0`, `span` (one segment on each), `onpv1` |
+| `striped` | two | `stripe64k` (2 stripes of 64 KiB), `stripe4k` (2 stripes of 4 KiB) |
+| `hidden` | one, whole disk | `data`, `pool` (thin pool), `thin` (thin volume), and hidden `lvol0_pmspare`, `pool_tmeta`, `pool_tdata` |
+| `partition` | one, in a GPT partition at 2 MiB | `inpart` |
+| `nomda` | two, the second without a metadata area | `onpv0`, `onpv1` |
+
 ## Where upstream documentation is wrong or missing
 
 - `tsk/docs/vs.dox` (section `vs_open`) says the C++ wrapper for volume systems is `TskImgInfo::open()`/`close()`. The class is `TskVsInfo`.
@@ -312,3 +336,4 @@ Each item was confirmed in the source. Line numbers are for 4.15.0 and will drif
 12. **Unvalidated arguments.** `tsk_pool_open_img`, `tsk_pool_read` and `tsk_pool_unallocated_runs` check nothing. `tsk_vs_type_toid*` and `tsk_pool_type_toid*` dereference a NULL string.
 13. **Misnamed pool type helper.** `pool_types.cpp` defines `TSK_POOL_TYPE_ENUM tsk_fs_type_supported()` with C++ linkage and no declaration in any header. There is no usable `tsk_pool_type_supported`. `tsk_pool_type_print` prints the heading "Supported file system types:".
 14. **A missing check in the tools.** `fsstat.cpp` and its siblings in `tools/fstools/` assign the result of `get_img_info` to `img` and evaluate `img->sector_size` for the offset argument of `tsk_fs_open_img_decrypt` with no NULL check, so a failed `get_img_info` (for example an invalid LVM index) crashes the tool. New code should check the pool image itself, as the example above does.
+15. **The pool unit tests assume a build without libvslvm.** Until #66, `unit_tests/pool/lvm_open_test.cpp` expects every LVM Fixture image to fail to open with `TSK_ERR_POOL_UNSUPTYPE`, autodetected and as `TSK_POOL_TYPE_LVM`. That holds in the fork's builds (the devcontainer configures `--without-libbfio`, so `HAVE_LIBVSLVM` is off; Visual Studio doesn't compile the LVM sources). In a build with libvslvm, `LVMPoolCompat` would open the single-member fixtures, and those tests would fail.
