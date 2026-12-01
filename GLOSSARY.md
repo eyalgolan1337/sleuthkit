@@ -5,7 +5,7 @@ Terms used by this fork when validating file system support against real disks. 
 ## Validation
 
 **Validation VM**:
-The single AlmaLinux 9 virtual machine, run under VMware Workstation, whose disk is read to check that TSK lists and reads files correctly.
+The single AlmaLinux 9 virtual machine, run under VMware Workstation, whose disks are read to check that TSK lists and reads files correctly: a system disk with plain partitions, and a disk that is one LVM volume group.
 _Avoid_: test machine, guest box
 
 **Host-side run**:
@@ -21,7 +21,7 @@ The Validation VM's own view of a mounted file system (its paths, file types, si
 _Avoid_: expected output, reference listing
 
 **Test corpus**:
-The generated set of files and directories on the Validation VM's `/data`, `/data-compat` and Control file systems, built from a fixed seed to exercise each on-disk format variant.
+The generated set of files and directories on the Validation VM's `/data`, `/data-compat` and Control file systems and on its LVM volumes, built from a fixed seed to exercise each on-disk format variant.
 _Avoid_: fixtures, sample data
 
 **Control file system**:
@@ -57,5 +57,9 @@ One numbered group of checks in the validate command (build, `make check`, Stric
 _Avoid_: stage, step, phase
 
 **Fixture image**:
-A small committed XFS image, built in the devcontainer from a protofile without mounting, with its expected Manifest. Fixture images cover format variants the Validation VM's disk doesn't have, and need no VM, network or root. Not the Test corpus, which lives on the Validation VM.
+A small committed disk image (an XFS file system, or an LVM physical volume holding file systems), built in the devcontainer without mounting, with its expected Manifest. Fixture images cover format variants the Validation VM's disks don't have, and need no VM, network or root. Not the Test corpus, which lives on the Validation VM.
 _Avoid_: test image, sample image
+
+**VM cross-check**:
+The check that the Validation VM's own LVM tools read each LVM Fixture image as its generator recorded it: every volume listed with its size, and each volume they can activate with the recorded content. It keeps the generator and TSK's LVM parser from sharing one misreading of the format.
+_Avoid_: LVM round trip, real-LVM test

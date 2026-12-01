@@ -7,13 +7,15 @@
 # partition N of the .vmdk:
 # host-run.sh --tools).
 #
-#   run-tools.sh IMAGE OUT GROUND-TRUTH STAT-RECORDS IFIND-BLOCKS [PARTITION]
+#   run-tools.sh IMAGE OUT GROUND-TRUTH STAT-RECORDS IFIND-BLOCKS [PARTITION [POOL-VOLUME]]
 #
 # The tools are found through PATH, so put the build's directories first.
 # IMAGE is the file system, or with PARTITION, a disk image whose
 # PARTITION-th allocated partition (as mmls -a lists them, the same as
-# tsk-harness --partition) is the file system. GROUND-TRUTH is the partition's
-# Ground truth Manifest: icat reads each of its regular files' inodes once,
+# tsk-harness --partition) is the file system. With POOL-VOLUME, that
+# partition is a pool's member (an LVM physical volume, #65) and the file
+# system is in its pool volume POOL-VOLUME, which every tool gets as -B.
+# GROUND-TRUTH is the partition's Ground truth Manifest: icat reads each of its regular files' inodes once,
 # and its root directory's inode first, which shows whether icat can open the
 # file system at all. STAT-RECORDS is the guest's stat records of the
 # spot-check paths: istat runs on each one's inode. IFIND-BLOCKS has the
@@ -43,11 +45,11 @@
 set -uo pipefail
 export TZ=UTC LC_ALL=C
 
-if (($# < 5 || $# > 6)); then
-    sed -n '2,42p' "$0" >&2
+if (($# < 5 || $# > 7)); then
+    sed -n '2,44p' "$0" >&2
     exit 2
 fi
-image=$1 out=$2 gt=$3 stat=$4 blocks=$5 part=${6:-}
+image=$1 out=$2 gt=$3 stat=$4 blocks=$5 part=${6:-} pool_volume=${7:-}
 
 die() {
     echo "run-tools.sh: $*" >&2
@@ -69,6 +71,12 @@ if [[ -n $part ]]; then
         die "no allocated partition $part in $image: $mm"
     where=(-b "$units" -o "$start")
     echo "partition $part of $image: sector $start, $units-byte sectors"
+fi
+if [[ -n $pool_volume ]]; then
+    [[ -n $part && $pool_volume =~ ^[1-9][0-9]*$ ]] ||
+        die "a pool volume needs a partition, and a number from 1: '$pool_volume'"
+    where+=(-B "$pool_volume")
+    echo "pool volume $pool_volume of the pool at partition $part (-B $pool_volume)"
 fi
 
 # tool NAME COMMAND...: NAME.out, NAME.err and NAME.status in OUT.

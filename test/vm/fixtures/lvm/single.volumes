@@ -1,0 +1,9 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image single: one physical volume on a whole disk: a single-segment XFS volume (the XFS Fixture image v5) and an ext4 volume.
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_single	lOp8za-v8lA-oObU-7UXI-hhyp-pVXe-ApR0qz	2048	336
+pv	pv0	single.img	0	353370112	FAbxCY-yKZ2-qfYg-prF0-vPeL-pYsr-1ZtsLB	336	mda
+lv	0	xfs	335544320	linear	visible	openable	2ee8ab1b80f896421bf7f5e7ee22b3c039af6368a09b605a922df13f73ec615c	../xfs/v5.manifest	0+320:pv0@0
+lv	1	ext4	16777216	linear	visible	openable	9d0a5be51be76b254f1b0c5ee33ca051a3d591f5aa6efede5080c84c7d754bf0	single-ext4.manifest	0+16:pv0@320
+image	single.img	353370112	be810b69571f95e19363dcacfef93a2399d6f95b31775d2e916376bf2e484968

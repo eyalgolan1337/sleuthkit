@@ -1,0 +1,7 @@
+# Volatile paths of /lvm/segmented (the LVM volume tskvg-segmented, #65) for
+# the Best-effort check (test/vm/README.md, "Volatile path list"). One
+# encoded path per line, relative to the root of the file system.
+#
+# None: nothing on the Validation VM writes to this file system on its own.
+# Only the validate command's Test corpus changes it, in the Strict check
+# that runs after the Best-effort check.

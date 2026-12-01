@@ -45,6 +45,14 @@ cmd_wait() {
     start=$(date +%s)
     local -a opts
     mapfile -t opts < <(vm_ssh_opts)
+    # On some hosts, getGuestIPAddress without -wait says "The VMware Tools are not
+    # running" after every boot, even with the guest up, until one call with -wait has
+    # been made; plain calls work after that until the next boot. So make one -wait call
+    # first, bounded by the timeout. It is safe under timeout: getGuestIPAddress starts no
+    # vmware-vmx, unlike vmrun start. Its result is not used; the loop below decides.
+    vm_is_running || vm_die "the VM is not running"
+    timeout --foreground "$timeout" vmrun -T ws getGuestIPAddress "$TSK_VM_VMX" -wait \
+        >/dev/null 2>&1 || true
     while :; do
         vm_is_running || vm_die "the VM is not running"
         local ip

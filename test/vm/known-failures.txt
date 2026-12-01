@@ -13,7 +13,10 @@
 # block-size, inode-size, group-count, uuid, label, version) are differences
 # of the fsstat checks, block-count of the blkls checks.
 # Partitions: the guest's device names (sda2 /boot, sda3 /, sda4 /data,
-# sda5 /data-compat, sda6 /control, the Control file system).
+# sda5 /data-compat, sda6 /control, the Control file system), and for the
+# LVM volumes of the second disk their device-mapper names (tskvg-xfs
+# /lvm/xfs, tskvg-control /lvm/control, tskvg-segmented /lvm/segmented,
+# tskvg-spanning /lvm/spanning, tskvg-striped /lvm/striped).
 
 # The Test corpus on the Control file system (ext4): libtsk ext4 defects it
 # exposes (#19). The same on both sides.
@@ -27,9 +30,8 @@ strict-guest   sda6       /corpus/times/after-2038/ext4-max            mtime   e
 strict-guest   sda6       /corpus/times/after-2038/xfs-bigtime-max     mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
 strict-guest   sda6       /corpus/links/long-symlink-300               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
 strict-guest   sda6       /corpus/links/max-symlink-1023               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
-strict-guest   sda6       /corpus/dirs/btree/C                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
-strict-guest   sda6       /corpus/dirs/btree/g                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
-strict-guest   sda6       /corpus/dirs/btree/%E6                       extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-guest   sda6       /corpus/dirs/btree/)%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-guest   sda6       /corpus/dirs/btree/N                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 strict-host    sda6       /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
 strict-host    sda6       /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
 strict-host    sda6       /corpus/times/before-1970/1960               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
@@ -39,17 +41,14 @@ strict-host    sda6       /corpus/times/after-2038/ext4-max            mtime   e
 strict-host    sda6       /corpus/times/after-2038/xfs-bigtime-max     mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
 strict-host    sda6       /corpus/links/long-symlink-300               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
 strict-host    sda6       /corpus/links/max-symlink-1023               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
-strict-host    sda6       /corpus/dirs/btree/C                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
-strict-host    sda6       /corpus/dirs/btree/g                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
-strict-host    sda6       /corpus/dirs/btree/%E6                       extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host    sda6       /corpus/dirs/btree/)%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host    sda6       /corpus/dirs/btree/N                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 
 # The same phantom names in fls's listing (the CLI tool checks).
-fls-guest      sda6       /corpus/dirs/btree/C                          extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-guest      sda6       /corpus/dirs/btree/g                          extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-guest      sda6       /corpus/dirs/btree/%E6                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-host       sda6       /corpus/dirs/btree/C                          extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-host       sda6       /corpus/dirs/btree/g                          extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-host       sda6       /corpus/dirs/btree/%E6                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
+fls-guest      sda6       /corpus/dirs/btree/)^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
+fls-guest      sda6       /corpus/dirs/btree/N                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
+fls-host       sda6       /corpus/dirs/btree/)^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
+fls-host       sda6       /corpus/dirs/btree/N                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 # fls prints a socket's metadata type as h: tsk_fs_meta_type_str
 # (tsk/fs/fs_inode.c) has s and h in the wrong order for TSK_FS_META_TYPE_ENUM
 # (7 SHAD, 8 SOCK), so the listing says s/h. Upstream output defect, not fixed
@@ -63,4 +62,66 @@ fls-guest      sda5       /corpus/special/socket                        type    
 fls-host       sda4       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
 fls-host       sda5       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
 
-# Gate 4, Best-effort checks (best-effort-guest, best-effort-host): none.
+# Gate 4, Best-effort checks (best-effort-guest, best-effort-host): none for
+# / and /boot; the LVM volume tskvg-segmented's are with the LVM lines below.
+
+# The LVM volumes of the second disk (#65): libtsk has no LVM pool yet, so
+# opening the volume group as a pool fails ("Unsupported pool container
+# type"). #66 opens it; #67 reads the volumes on one physical volume (xfs,
+# control, segmented), #69 the volume groups of several members (spanning)
+# and #70 striped segments (striped).
+# check            partition         subject  difference      comment
+strict-guest       tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+strict-host        tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fls-guest          tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+icat-guest         tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fsstat-guest       tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ils-guest          tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+blkls-guest        tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+istat-guest        tskvg-xfs         *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ifind-guest        tskvg-xfs         *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fls-host           tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+icat-host          tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fsstat-host        tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ils-host           tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+blkls-host         tskvg-xfs         *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+istat-host         tskvg-xfs         *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ifind-host         tskvg-xfs         *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+strict-guest       tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+strict-host        tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fls-guest          tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+icat-guest         tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fsstat-guest       tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ils-guest          tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+blkls-guest        tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+istat-guest        tskvg-control     *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ifind-guest        tskvg-control     *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fls-host           tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+icat-host          tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fsstat-host        tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ils-host           tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+blkls-host         tskvg-control     *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+istat-host         tskvg-control     *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ifind-host         tskvg-control     *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+strict-guest       tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+strict-host        tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fls-guest          tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+icat-guest         tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fsstat-guest       tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ils-guest          tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+blkls-guest        tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+istat-guest        tskvg-segmented   *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ifind-guest        tskvg-segmented   *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fls-host           tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+icat-host          tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+fsstat-host        tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ils-host           tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+blkls-host         tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+istat-host         tskvg-segmented   *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+ifind-host         tskvg-segmented   *        missing         no LVM pool in libtsk yet; volumes on one physical volume read from #67
+best-effort-guest  tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+best-effort-host   tskvg-segmented   *        error:pool-open no LVM pool in libtsk yet; volumes on one physical volume read from #67
+strict-guest       tskvg-spanning    *        error:pool-open no LVM pool in libtsk yet; volume groups of several physical volumes read from #69
+strict-host        tskvg-spanning    *        error:pool-open no LVM pool in libtsk yet; volume groups of several physical volumes read from #69
+strict-guest       tskvg-striped     *        error:pool-open no LVM pool in libtsk yet; striped volumes read from #70
+strict-host        tskvg-striped     *        error:pool-open no LVM pool in libtsk yet; striped volumes read from #70

@@ -16,8 +16,12 @@
 #   tsk-validate.sh capture MNT OUT            Ground truth of MNT into OUT
 #   tsk-validate.sh capture-fs MNT OUT         Ground truth of the file system on MNT
 #                                              alone, without what is mounted below it
-#   tsk-validate.sh flush DEV                  flush DEV's buffer cache, drop page caches
-#   tsk-validate.sh run DEV OUT                Guest-side run: the harness on DEV into OUT
+#   tsk-validate.sh flush DEV...               flush each DEV's buffer cache, drop page caches
+#   tsk-validate.sh run DEV OUT [ARG...]       Guest-side run: the harness on DEV into OUT, with
+#                                              the harness options ARG (an LVM volume:
+#                                              --partition N... --pool-volume N)
+#   tsk-validate.sh pool-volume VG LV          the -B number of LV (its position in VG's
+#                                              metadata, from 1), from vgcfgbackup
 #   tsk-validate.sh capture-tools MNT DEV DIR PATH...
 #                                              Ground truth of the CLI tool checks into DIR:
 #                                              the file-system summary, stat of each PATH
@@ -25,9 +29,15 @@
 #                                              Ground truth of the walk checks into DIR: the walk
 #                                              record (xfs_db, xfs_bmap or dumpe2fs, debugfs of
 #                                              each PATH) and the blocks to ask ifind -d about
-#   tsk-validate.sh run-tools DEV DIR          CLI tool checks: fls, icat, fsstat, istat, ils,
+#   tsk-validate.sh run-tools DEV DIR [PART [POOL-VOLUME]]
+#                                              CLI tool checks: fls, icat, fsstat, istat, ils,
 #                                              ifind, blkls on DEV into DIR/tools (DIR: capture,
-#                                              capture-tools, capture-walks)
+#                                              capture-tools, capture-walks); DEV a disk with
+#                                              PART, and an LVM volume's -B
+#   tsk-validate.sh lvm-fixture DIR NAME       attach the LVM Fixture image NAME (DIR: its
+#                                              .img.xz files and NAME.volumes) on read-only
+#                                              loop devices, list its volumes with lvs,
+#                                              activate the visible openable ones and hash them
 #   tsk-validate.sh break-locate MNT DEV PATH  test hook: where PATH's first byte is on DEV
 #   tsk-validate.sh break                      test hook: flip that byte on DEV
 #   tsk-validate.sh restore                    test hook: put the byte back
@@ -245,12 +255,52 @@ cmd_capture_fs() {
     return "$rc"
 }
 
+# An LVM volume's file system is on its device-mapper device, but TSK reads
+# the physical volumes' disk: the caller flushes both (#9).
 cmd_flush() {
-    blockdev --flushbufs "$1" || die "blockdev --flushbufs $1 failed"
+    local dev
+    for dev in "$@"; do
+        blockdev --flushbufs "$dev" || die "blockdev --flushbufs $dev failed"
+    done
     echo 3 >/proc/sys/vm/drop_caches || die "could not drop the page caches"
 }
 
-cmd_run() { "$BIN/tsk-harness" -o "$2" "$1"; }
+cmd_run() {
+    local dev=$1 out=$2
+    shift 2
+    "$BIN/tsk-harness" "$@" -o "$out" "$dev"
+}
+
+# The pool volume number of an LVM volume, as the fstools' -B and the
+# harness's --pool-volume take it: its position among the logical volumes of
+# the volume group's metadata, hidden ones included, counting from 1. Read
+# from the metadata LVM itself writes (vgcfgbackup), so it follows whatever
+# order LVM chose.
+cmd_pool_volume() {
+    local vg=$1 lv=$2 f n
+    f=$(mktemp) || die "mktemp failed"
+    if ! vgcfgbackup -q -f "$f" "$vg" >/dev/null; then
+        rm -f "$f"
+        die "vgcfgbackup $vg failed"
+    fi
+    # Sections open with "name {" and close with "}"; logical volumes are the
+    # sections directly inside logical_volumes, which is inside the VG's.
+    n=$(awk -v want="$lv" '
+        { sub(/#.*/, "") }
+        /\{[ \t]*$/ {
+            depth++
+            name = $1
+            if (depth == 2 && name == "logical_volumes") inlv = 1
+            else if (inlv && depth == 3) { count++; if (name == want) { print count; exit } }
+            next
+        }
+        /^[ \t]*\}[ \t]*$/ { if (depth == 2) inlv = 0; depth-- }' "$f")
+    echo "== vgcfgbackup $vg"
+    cat "$f"
+    rm -f "$f"
+    [[ $n =~ ^[0-9]+$ ]] || die "no logical volume $lv in the metadata of $vg"
+    echo "pool volume: $vg/$lv is volume $n"
+}
 
 # Ground truth of the CLI tool checks (test/vm/README.md, "Gate 3: CLI tool
 # checks"), in the frozen window: the guest's own file-system summary for
@@ -381,8 +431,73 @@ cmd_capture_walks() {
 
 cmd_run_tools() {
     local dev=$1 dir=$2
+    shift 2
     PATH=$BIN:$PATH "$HERE/run-tools.sh" "$dev" "$dir/tools" \
-        "$dir/ground-truth.manifest" "$dir/stat.txt" "$dir/ifind-blocks.txt"
+        "$dir/ground-truth.manifest" "$dir/stat.txt" "$dir/ifind-blocks.txt" "$@"
+}
+
+# The VM cross-check of an LVM Fixture image (#65): the real LVM tools read
+# what test/vm/fixtures/lvm/lvm-fixtures.py wrote. Each physical volume of
+# the record (pv lines: name, image, offset, size) goes on a read-only loop
+# device at its offset; LVM sees only those devices (--devices), not the
+# guest's devices file. Output, one tab-separated line each, for the host's
+# comparison (lvm-fixtures.py vm-compare): "lvs NAME SIZE SEGTYPE" for every
+# volume (hidden ones in brackets), "sha256 NAME HASH" for each visible
+# openable volume, activated read-only, "warning TEXT" for anything LVM
+# prints on standard error, "error TEXT" for a step that failed.
+cmd_lvm_fixture() {
+    local dir=$1 name=$2 rec=$1/$2.volumes vg loops=() unpacked=() pv image off size loop lv
+    local devices err=$HERE/lvm-fixture.err rc=0 line
+    [[ -f $rec ]] || die "no record $rec"
+    vg=$(awk -F'\t' '$1 == "vg" { print $2 }' "$rec")
+    [[ -n $vg ]] || die "no vg line in $rec"
+    [[ ! -e /dev/$vg ]] || die "a volume group $vg is already active (/dev/$vg exists)"
+    # shellcheck disable=SC2034 # the pv line's fields
+    while IFS=$'\t' read -r _ pv image off size _; do
+        if [[ ! -f $dir/$image ]]; then
+            xz -dk "$dir/$image.xz" || { printf 'error\t%s\n' "xz -d $image.xz failed"; rc=1; break; }
+            unpacked+=("$dir/$image")
+        fi
+        if ! loop=$(losetup -f --show -r --offset "$off" --sizelimit "$size" "$dir/$image"); then
+            printf 'error\t%s\n' "losetup of $image failed"
+            rc=1
+            break
+        fi
+        loops+=("$loop")
+    done < <(awk -F'\t' '$1 == "pv"' "$rec")
+    devices=$(IFS=,; echo "${loops[*]}")
+    # The loop below reads the record through a pipe, which LVM would report
+    # as a leaked file descriptor on every call.
+    export LVM_SUPPRESS_FD_WARNINGS=1
+    # Read-only activation: the loop devices are read-only, and LVM changes
+    # nothing (it would have to write to repair anything).
+    local lvm=(--devices "$devices" --config "activation { read_only_volume_list = [ \"$vg\" ] }")
+    if ((rc == 0)); then
+        if lvs "${lvm[@]}" -a --noheadings --nosuffix --units b --separator $'\t' \
+            -o lv_name,lv_size,segtype "$vg" 2>"$err" | sed 's/^ *//; s/^/lvs\t/'; then
+            :
+        else
+            printf 'error\t%s\n' "lvs $vg failed"
+            rc=1
+        fi
+        while IFS= read -r line; do printf 'warning\t%s\n' "lvs: $line"; done <"$err"
+        while IFS=$'\t' read -r _ _ lv _ _ visible openable _; do
+            [[ $visible == visible && $openable == openable ]] || continue
+            if lvchange "${lvm[@]}" -ay "$vg/$lv" 2>"$err"; then
+                printf 'sha256\t%s\t%s\n' "$lv" "$(sha256sum <"/dev/$vg/$lv" | cut -d' ' -f1)"
+            else
+                printf 'error\t%s\n' "lvchange -ay $vg/$lv failed: $(tail -n1 "$err")"
+                rc=1
+            fi
+            while IFS= read -r line; do printf 'warning\t%s\n' "lvchange $lv: $line"; done <"$err"
+        done < <(awk -F'\t' '$1 == "lv"' "$rec")
+        vgchange "${lvm[@]}" -an "$vg" >/dev/null 2>"$err" || { printf 'error\t%s\n' "vgchange -an $vg failed: $(tail -n1 "$err")"; rc=1; }
+    fi
+    for loop in "${loops[@]}"; do
+        losetup -d "$loop" || { printf 'error\t%s\n' "losetup -d $loop failed"; rc=1; }
+    done
+    rm -f "$err" "${unpacked[@]}"
+    return "$rc"
 }
 
 # Test hook (TSK_VALIDATE_BREAK): the byte offset on DEV of the first byte of
@@ -439,6 +554,8 @@ capture) cmd_capture "$@" ;;
 capture-fs) cmd_capture_fs "$@" ;;
 flush) cmd_flush "$@" ;;
 run) cmd_run "$@" ;;
+pool-volume) cmd_pool_volume "$@" ;;
+lvm-fixture) cmd_lvm_fixture "$@" ;;
 capture-tools) cmd_capture_tools "$@" ;;
 capture-walks) cmd_capture_walks "$@" ;;
 run-tools) cmd_run_tools "$@" ;;

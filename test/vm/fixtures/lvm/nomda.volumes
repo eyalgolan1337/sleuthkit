@@ -1,0 +1,11 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image nomda: a member without a metadata area (pvcreate --metadatacopies 0) next to one with.
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_nomda	5eSHN8-zNWw-ePOT-MZ6J-aTZb-WoV9-VhMZBl	2048	16
+pv	pv0	nomda-pv0.img	0	9437184	cGvAPJ-WowB-dc7z-sH7w-M33A-rVDV-pLqRmg	8	mda
+pv	pv1	nomda-pv1.img	0	9437184	Mbhhyv-wOuY-v2Wh-JTwp-bzGe-8rFp-Na7sMb	8	no-mda
+lv	0	onpv0	8388608	linear	visible	openable	4765d1b0a55e627faca2e0d58a05fa6087431fe5167045cf0c6b6037a6beb36b	nomda-onpv0.manifest	0+8:pv0@0
+lv	1	onpv1	8388608	linear	visible	openable	70e4185c5b36c20ada26393524614649a6264f1f8a2fa3a1622210ec6de4540a	nomda-onpv1.manifest	0+8:pv1@0
+image	nomda-pv0.img	9437184	ee39f08bcb929921f7775a60f91155cd21728adb893b417fc896df81fe167296
+image	nomda-pv1.img	9437184	342c56181e02f5ad65560b6f0db8d022806f81c788b353a09cdcc414e2b8d62e

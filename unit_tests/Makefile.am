@@ -1,1 +1,1 @@
-SUBDIRS= base fs
+SUBDIRS= base fs pool

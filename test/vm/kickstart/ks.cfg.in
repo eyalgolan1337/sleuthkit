@@ -1,4 +1,5 @@
-# Kickstart for the TSK Validation VM: AlmaLinux 9.9 minimal, BIOS, GPT, no LVM.
+# Kickstart for the TSK Validation VM: AlmaLinux 9.9 minimal, BIOS, GPT. The system
+# disk (sda) has no LVM; the second disk (sdb) is all LVM.
 #
 # build-vm.sh renders this template into the VM directory, replacing the @...@
 # placeholders with the generated root password hash and SSH public key, and puts the
@@ -16,6 +17,27 @@
 #   free               ~2 GiB    left unallocated
 # The corpus partitions (sda4-sda6) are mounted noatime. They are formatted in %post
 # with the installed system's own mkfs tools, so "defaults" means AlmaLinux 9.9's.
+#
+# Second disk (sdb, 4 GiB, GPT), two LVM physical volumes of the volume group tskvg
+# (4 MiB extents), made in a %post outside the chroot with the installer's LVM tools:
+#   sdb1  2304 MiB   PV1   575 extents
+#   sdb2  1536 MiB   PV2   383 extents
+#   free  ~255 MiB         left unallocated
+# Logical volumes (PE ranges are extents of the PV; each mounted noatime,nofail):
+#   xfs        PV1 0-191                       768 MiB  XFS   /lvm/xfs      Test corpus
+#   control    PV1 192-319                     512 MiB  ext4  /lvm/control  Test corpus
+#   segmented  PV1 400-479, then extended four times by 8 extents, at 340-347,
+#              490-497, 330-337 and 500-507 (xfs_growfs after each): five linear
+#              segments, out of order on disk
+#                                              448 MiB  XFS   /lvm/segmented
+#   spanning   PV1 520-567, PV2 0-47 (linear)  384 MiB  ext4  /lvm/spanning
+#   striped    PV1 360-399 and PV2 48-87, two stripes of 64 KiB
+#                                              320 MiB  XFS   /lvm/striped
+#   thinpool   thin pool on PV2, 256 MiB data, 4 MiB metadata (with its hidden
+#              thinpool_tdata, thinpool_tmeta and lvol0_pmspare volumes)
+#   thin       thin volume of thinpool         512 MiB  XFS   /lvm/thin     a few files
+# The Test corpus on xfs, control, segmented, spanning and striped is made by the
+# validate command; thin gets its few files here and is not compared (#64).
 #
 # The minimal ISO does not carry open-vm-tools, so the install also uses the AlmaLinux
 # 9.9 BaseOS and AppStream repositories over the network. dnf may then install 9.9
@@ -53,6 +75,9 @@ poweroff
 open-vm-tools
 xfsprogs
 e2fsprogs
+lvm2
+device-mapper-persistent-data
+xz
 tar
 %end
 
@@ -76,6 +101,17 @@ parted -s -a optimal /dev/sda -- \
     mkpart control 17410 18434
 udevadm settle
 parted -s /dev/sda unit MiB print free >/dev/ttyS0 || true
+say "pre: partitioning /dev/sdb"
+wipefs -a /dev/sdb
+parted -s -a optimal /dev/sdb -- \
+    mklabel gpt \
+    unit MiB \
+    mkpart lvm-a 1 2305 \
+    set 1 lvm on \
+    mkpart lvm-b 2305 3841 \
+    set 2 lvm on
+udevadm settle
+parted -s /dev/sdb unit MiB print free >/dev/ttyS0 || true
 say "pre: done"
 %end
 
@@ -98,6 +134,88 @@ add_mount() { # device mountpoint fstype passno
 add_mount /dev/sda4 /data xfs 0
 add_mount /dev/sda5 /data-compat xfs 0
 add_mount /dev/sda6 /control ext4 2
+say "post: corpus partitions done"
+%end
+
+# The LVM disk (sdb), outside the chroot, in the installer's environment, where udev
+# manages the device nodes LVM creates. The tools are the installer's, from the same
+# AlmaLinux 9.9. LVM sees only the two physical volumes (--devices), whatever the
+# installer's devices file says. XFS labels have at most 12 bytes.
+%post --nochroot --interpreter=/bin/bash --erroronfail --log=/mnt/sysimage/root/ks-post-lvm.log
+set -euxo pipefail
+say() { echo "tsk-ks: $*" >/dev/ttyS0 || true; }
+sysroot=/mnt/sysimage
+pvs_opt=(--devices /dev/sdb1,/dev/sdb2)
+# step: one LVM or mkfs command, announced on the serial port; a failure shows there
+# with the command's standard error (anaconda then stops on its error screen).
+step() {
+    local rc=0
+    say "post: lvm: $*"
+    timeout 600 "$@" </dev/null 2>/tmp/tsk-step.err || rc=$?
+    if ((rc != 0)); then
+        say "post: lvm: FAILED (exit $rc): $*"
+        cat /tmp/tsk-step.err >/dev/ttyS0 2>&1 || true
+        return "$rc"
+    fi
+}
+say "post: LVM on /dev/sdb"
+step pvcreate -y "${pvs_opt[@]}" /dev/sdb1 /dev/sdb2
+step vgcreate -y "${pvs_opt[@]}" -s 4M tskvg /dev/sdb1 /dev/sdb2
+step lvcreate -y "${pvs_opt[@]}" -n xfs -l 192 tskvg /dev/sdb1:0-191
+step lvcreate -y "${pvs_opt[@]}" -n control -l 128 tskvg /dev/sdb1:192-319
+step lvcreate -y "${pvs_opt[@]}" -n segmented -l 80 tskvg /dev/sdb1:400-479
+step mkfs.xfs -f -L lvm-segments /dev/tskvg/segmented
+mkdir -p /run/tsk-lvm
+step mount /dev/tskvg/segmented /run/tsk-lvm
+for range in 340-347 490-497 330-337 500-507; do
+    step lvextend -y "${pvs_opt[@]}" -l +8 tskvg/segmented "/dev/sdb1:$range"
+    step xfs_growfs /run/tsk-lvm
+done
+step umount /run/tsk-lvm
+step lvcreate -y "${pvs_opt[@]}" -n spanning -l 96 tskvg /dev/sdb1:520-567 /dev/sdb2:0-47
+step lvcreate -y "${pvs_opt[@]}" -n striped -i 2 -I 64k -l 80 tskvg /dev/sdb1:360-399 /dev/sdb2:48-87
+step lvcreate -y "${pvs_opt[@]}" --type thin-pool -n thinpool -L 256M --poolmetadatasize 4M tskvg /dev/sdb2
+step lvcreate -y "${pvs_opt[@]}" -n thin -V 512M --thinpool tskvg/thinpool
+step mkfs.xfs -f -L lvm-xfs /dev/tskvg/xfs
+step mkfs.ext4 -F -L lvm-control /dev/tskvg/control
+step mkfs.ext4 -F -L lvm-spanning /dev/tskvg/spanning
+step mkfs.xfs -f -L lvm-striped /dev/tskvg/striped
+step mkfs.xfs -f -L lvm-thin /dev/tskvg/thin
+step mount /dev/tskvg/thin /run/tsk-lvm
+mkdir /run/tsk-lvm/files
+for i in 1 2 3; do
+    head -c $((i * 1048576)) /dev/urandom >"/run/tsk-lvm/files/random-$i.bin"
+done
+echo "thin volume of tskvg/thinpool (not compared until #64)" >/run/tsk-lvm/README
+step umount /run/tsk-lvm
+lvs -a "${pvs_opt[@]}" -o lv_name,lv_size,segtype,devices,seg_pe_ranges tskvg >/dev/ttyS0 2>&1 || true
+
+add_lvm_mount() { # device mountpoint fstype passno
+    local uuid
+    uuid=$(blkid -p -s UUID -o value "$1")
+    test -n "$uuid"
+    mkdir -p "$sysroot$2"
+    printf 'UUID=%s %s %s defaults,noatime,nofail 0 %s\n' "$uuid" "$2" "$3" "$4" >>"$sysroot/etc/fstab"
+}
+add_lvm_mount /dev/tskvg/xfs /lvm/xfs xfs 0
+add_lvm_mount /dev/tskvg/control /lvm/control ext4 2
+add_lvm_mount /dev/tskvg/segmented /lvm/segmented xfs 0
+add_lvm_mount /dev/tskvg/spanning /lvm/spanning ext4 2
+add_lvm_mount /dev/tskvg/striped /lvm/striped xfs 0
+add_lvm_mount /dev/tskvg/thin /lvm/thin xfs 0
+step vgchange "${pvs_opt[@]}" -an tskvg
+say "post: LVM done"
+%end
+
+# The installed system's LVM devices file (RHEL 9 lvm.conf: use_devicesfile = 1)
+# must list both physical volumes, or the volume group isn't activated at boot.
+%post --interpreter=/bin/bash --erroronfail --log=/root/ks-post-devices.log
+set -euxo pipefail
+say() { echo "tsk-ks: $*" >/dev/ttyS0 || true; }
+for pv in /dev/sdb1 /dev/sdb2; do
+    lvmdevices 2>/dev/null | grep -qw "DEVNAME=$pv" || lvmdevices -y --adddev "$pv"
+done
+lvmdevices >/dev/ttyS0 2>&1 || true
 cat /etc/fstab >/dev/ttyS0 || true
 say "post: done"
 %end

@@ -135,6 +135,26 @@ gate1_xfs_fixtures() {
     return 1
 }
 
+# The LVM Fixture images (#65): rebuilt from their seed, every committed image,
+# record and Manifest must be byte-identical to the rebuild.
+gate1_lvm_fixtures() {
+    local out rc=0 line
+    out=$(test/vm/fixtures/lvm/lvm-fixtures.py verify 2>&1) || rc=$?
+    printf '%s\n' "$out"
+    if ((rc == 0)); then
+        item_note "$(tail -n1 <<<"$out")"
+        return 0
+    fi
+    while IFS= read -r line; do
+        item_fail "${line#   FAIL }"
+    done < <(grep '^   FAIL ' <<<"$out")
+    while IFS= read -r line; do
+        item_fail "${line#FAIL: }"
+    done < <(grep '^FAIL: ' <<<"$out")
+    grep -q 'FAIL' <<<"$out" || item_fail "lvm-fixtures.py verify exited with status $rc; see the log"
+    return 1
+}
+
 gate_1() {
     gate_begin 1 "Build, C++17/C++20 syntax and self-tests"
     run_check build "Build (configure if needed, make, check programs, compile_commands.json)" gate1_build
@@ -145,5 +165,6 @@ gate_1() {
     run_check harness-selftest "Harness self-test (ext4 image: raw, offset, .vmdk, Ground truth)" gate1_harness_selftest
     run_check known-failures "Known failure list: every line belongs to a comparison of gates 3 and 4" gate1_known_failures
     run_check xfs-fixtures "XFS fixture images match their expected Manifests" gate1_xfs_fixtures
+    run_check lvm-fixtures "LVM fixture images rebuild byte-identically from their seed" gate1_lvm_fixtures
     gate_end
 }

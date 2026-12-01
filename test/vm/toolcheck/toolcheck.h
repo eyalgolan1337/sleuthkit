@@ -33,7 +33,10 @@ struct ToolOutput {
 // one of its autodetection errors: "Cannot determine file system type",
 // "Possible encryption detected", "Encryption detected" or "Multiple file
 // system types detected"; the harness's code for the same failure),
-// "tool-failed" otherwise. The detail is the first line of standard error.
+// "pool-open" when libtsk couldn't open the pool of a pool volume (-B; it
+// starts with "Unsupported pool container type" or "Cannot determine pool
+// container type", #65), "tool-failed" otherwise. The detail is the first
+// line of standard error.
 void set_tool_error(Manifest &m, const ToolOutput &t);
 
 // --- fls -r -p ---

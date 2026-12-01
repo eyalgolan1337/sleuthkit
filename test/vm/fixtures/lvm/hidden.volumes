@@ -1,0 +1,13 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image hidden: hidden volumes (thin pool data and metadata, pool metadata spare) and unsupported ones (thin pool, thin volume) next to a linear volume.
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_hidden	tH9duo-hokb-4h6E-5zJq-sZ2b-JklE-Cf3SPs	2048	24
+pv	pv0	hidden.img	0	26214400	bh6SYp-atNW-1R0m-RByt-dgm0-VwAq-Zw59iy	24	mda
+lv	0	data	8388608	linear	visible	openable	5ea75afea854d4b51b618c591d09096999f79310855e2c6d9b591aa25ab7f22e	hidden-data.manifest	0+8:pv0@0
+lv	1	pool	12582912	thin-pool	visible	not-openable	-	-	-
+lv	2	thin	33554432	thin	visible	not-openable	-	-	-
+lv	3	lvol0_pmspare	1048576	linear	hidden	openable	30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58	-	0+1:pv0@8
+lv	4	pool_tmeta	1048576	linear	hidden	openable	30e14955ebf1352266dc2ff8067e68104607e750abb9d3b36582b8af909fcb58	-	0+1:pv0@9
+lv	5	pool_tdata	12582912	linear	hidden	openable	cfadd44a103cbd6d5726fa07b27d7aad2f67ed3930ff96901c486a5beaf7e723	-	0+12:pv0@10
+image	hidden.img	26214400	dac8c051d9bc2a42e9ec20cfd86fe0cf10473e6e927bb1408bcd06ad4d6b6ed9

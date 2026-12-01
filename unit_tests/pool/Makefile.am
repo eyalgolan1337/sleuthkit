@@ -1,0 +1,69 @@
+# Unit tests (CppUnit) for the pool layer, through the public API only: the
+# LVM Fixture images in test/vm/fixtures/lvm/ and their records (the
+# generator's .volumes files). See docs/llm/vs-and-pool.md ("Unit tests").
+VM_DIR = $(top_srcdir)/test/vm
+AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir) $(CPPUNIT_CFLAGS) \
+    -DPOOL_TEST_DATA_DIR='"$(abs_builddir)"'
+AM_CXXFLAGS += -Wno-unused-command-line-argument
+LDADD = ../../tsk/libtsk.la $(CPPUNIT_LIBS)
+AM_LDFLAGS = -static
+
+TESTS = test_pool
+
+check_PROGRAMS = test_pool
+
+test_pool_SOURCES = test_pool.cpp pool_test_data.h lvm_fixture.cpp \
+    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp
+
+# Test data, made before the tests run: the LVM Fixture images, their
+# records and Manifests unpacked into lvm/ (xz -d writes the images sparse),
+# and the XFS Fixture image v5's Manifest, which the record of the fixture
+# "single" names as ../xfs/v5.manifest, into xfs/. Nothing here is committed.
+LVM_FIXTURE_DIR = $(VM_DIR)/fixtures/lvm
+LVM_FIXTURE_FILES = \
+    $(LVM_FIXTURE_DIR)/single.img.xz $(LVM_FIXTURE_DIR)/single.volumes \
+    $(LVM_FIXTURE_DIR)/single-ext4.manifest.xz \
+    $(LVM_FIXTURE_DIR)/segments.img.xz $(LVM_FIXTURE_DIR)/segments.volumes \
+    $(LVM_FIXTURE_DIR)/segments-scattered.manifest.xz \
+    $(LVM_FIXTURE_DIR)/spanning-pv0.img.xz \
+    $(LVM_FIXTURE_DIR)/spanning-pv1.img.xz \
+    $(LVM_FIXTURE_DIR)/spanning.volumes \
+    $(LVM_FIXTURE_DIR)/spanning-onpv0.manifest.xz \
+    $(LVM_FIXTURE_DIR)/spanning-span.manifest.xz \
+    $(LVM_FIXTURE_DIR)/spanning-onpv1.manifest.xz \
+    $(LVM_FIXTURE_DIR)/striped-pv0.img.xz $(LVM_FIXTURE_DIR)/striped-pv1.img.xz \
+    $(LVM_FIXTURE_DIR)/striped.volumes \
+    $(LVM_FIXTURE_DIR)/striped-stripe64k.manifest.xz \
+    $(LVM_FIXTURE_DIR)/striped-stripe4k.manifest.xz \
+    $(LVM_FIXTURE_DIR)/hidden.img.xz $(LVM_FIXTURE_DIR)/hidden.volumes \
+    $(LVM_FIXTURE_DIR)/hidden-data.manifest.xz \
+    $(LVM_FIXTURE_DIR)/partition.img.xz $(LVM_FIXTURE_DIR)/partition.volumes \
+    $(LVM_FIXTURE_DIR)/partition-inpart.manifest.xz \
+    $(LVM_FIXTURE_DIR)/nomda-pv0.img.xz $(LVM_FIXTURE_DIR)/nomda-pv1.img.xz \
+    $(LVM_FIXTURE_DIR)/nomda.volumes \
+    $(LVM_FIXTURE_DIR)/nomda-onpv0.manifest.xz \
+    $(LVM_FIXTURE_DIR)/nomda-onpv1.manifest.xz \
+    $(VM_DIR)/fixtures/xfs/v5.manifest.xz
+
+check_DATA = lvm-fixtures.stamp
+
+lvm-fixtures.stamp: $(LVM_FIXTURE_FILES)
+	rm -rf lvm lvm.tmp xfs xfs.tmp
+	mkdir lvm.tmp xfs.tmp
+	for f in $(LVM_FIXTURE_FILES); do \
+	    case $$f in \
+	    */xfs/*) cp $$f xfs.tmp/ ;; \
+	    *) cp $$f lvm.tmp/ ;; \
+	    esac || exit 1; \
+	done
+	for f in lvm.tmp/*.xz xfs.tmp/*.xz; do xz -d $$f || exit 1; done
+	mv lvm.tmp lvm
+	mv xfs.tmp xfs
+	touch $@
+
+CLEANFILES = lvm-fixtures.stamp
+
+MAINTAINERCLEANFILES = Makefile.in
+
+clean-local:
+	-rm -rf lvm lvm.tmp xfs xfs.tmp

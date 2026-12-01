@@ -193,6 +193,17 @@ unit_tests/fs/xfs/
 unit_tests/fs/xfs.tmp/
 unit_tests/fs/xfs-fixtures.stamp
 unit_tests/fs/ext-small.img*
+unit_tests/pool/*.log
+unit_tests/pool/*.trs
+unit_tests/pool/test_pool
+# LVM Fixture images, records and Manifests, unpacked by make check
+unit_tests/pool/lvm/
+unit_tests/pool/lvm.tmp/
+unit_tests/pool/xfs/
+unit_tests/pool/xfs.tmp/
+unit_tests/pool/lvm-fixtures.stamp
+# Python's compiled modules (the fixture generators)
+__pycache__/
 # EMACS backup files
 *~
 

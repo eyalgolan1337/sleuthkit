@@ -204,6 +204,20 @@ class FlsTest : public CppUnit::TestFixture {
             "type of the volume\n"});
         CPPUNIT_ASSERT_EQUAL(std::string("tool-failed"), m.error_code);
 
+        // A pool volume (-B, #65) whose pool libtsk can't open: the
+        // harness's pool-open. Pool detection that finds nothing says
+        // "Unsupported pool container type (0)" (TSK_ERR_POOL_UNSUPTYPE),
+        // an explicit -P type that doesn't parse TSK_ERR_POOL_UNKTYPE.
+        for (const char *msg : {"Unsupported pool container type (0)\n",
+                 "Cannot determine pool container type (no LVM label)\n"}) {
+            m = fls_run({1, "", msg});
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                msg, std::string("pool-open"), m.error_code);
+        }
+        CPPUNIT_ASSERT_EQUAL(std::string("Unsupported pool container type (0)"),
+            fls_run({1, "", "Unsupported pool container type (0)\n"})
+                .error_detail);
+
         m = fls_run({1, "", "Error opening image file\nmore\n"});
         CPPUNIT_ASSERT_EQUAL(std::string("tool-failed"), m.error_code);
         CPPUNIT_ASSERT_EQUAL(

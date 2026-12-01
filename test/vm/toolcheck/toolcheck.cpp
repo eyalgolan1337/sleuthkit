@@ -491,10 +491,21 @@ tool_error(const ToolOutput &t, std::string &code, std::string &detail)
     static const char *const NOT_RECOGNISED[] = {
         "Cannot determine file system type", "Possible encryption detected",
         "Encryption detected", "Multiple file system types detected"};
+    // libtsk's messages when the pool of a pool volume (-B) can't be opened
+    // (tsk/pool/pool_open.cpp, tsk_err_pool_str): the harness's pool-open.
+    static const char *const NO_POOL[] = {"Unsupported pool container type",
+        "Cannot determine pool container type"};
     const std::string msg = first_line(t.err);
     for (const char *prefix : NOT_RECOGNISED) {
         if (msg.compare(0, std::string(prefix).size(), prefix) == 0) {
             code = "fs-open";
+            detail = msg;
+            return;
+        }
+    }
+    for (const char *prefix : NO_POOL) {
+        if (msg.compare(0, std::string(prefix).size(), prefix) == 0) {
+            code = "pool-open";
             detail = msg;
             return;
         }
