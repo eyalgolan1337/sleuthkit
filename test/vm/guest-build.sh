@@ -58,6 +58,8 @@ make -j"$JOBS" -C tools/fstools LDFLAGS=-all-static "${TOOLS[@]}"
 # mmls: run-tools.sh finds the LVM volumes' physical volumes (partitions of
 # /dev/sdb) with it (#65).
 make -j"$JOBS" -C tools/vstools LDFLAGS=-all-static mmls
+# pstat: the pool volume list check (#66).
+make -j"$JOBS" -C tools/pooltools LDFLAGS=-all-static pstat
 
 echo "== harness and Ground truth capture"
 make -j"$JOBS" -f test/vm/manifest/manifest.mk BUILD_DIR="$OUT/vm-tools" \
@@ -65,7 +67,8 @@ make -j"$JOBS" -f test/vm/manifest/manifest.mk BUILD_DIR="$OUT/vm-tools" \
 
 mkdir -p "$BIN"
 bad=0
-for f in "${TOOLS[@]/#/tools/fstools/}" tools/vstools/mmls "$OUT/vm-tools/static/tsk-harness" \
+for f in "${TOOLS[@]/#/tools/fstools/}" tools/vstools/mmls tools/pooltools/pstat \
+    "$OUT/vm-tools/static/tsk-harness" \
     "$OUT/vm-tools/static/capture-ground-truth" "$OUT/vm-tools/static/tsk-corpus" \
     "$OUT/vm-tools/static/check-tool"; do
     # Stripped: the guest copy is sent over SSH on every run.

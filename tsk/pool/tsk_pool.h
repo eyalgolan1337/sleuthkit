@@ -31,10 +31,17 @@ typedef enum {
 
 #define TSK_POOL_INFO_TAG 0x504F4C4C
 
+// clang-format off
 typedef enum {
   TSK_POOL_VOLUME_FLAG_ENCRYPTED = 0x0001,
   TSK_POOL_VOLUME_FLAG_CASE_SENSITIVE = 0x0002,
+  /// LVM: not a visible volume (a thin pool's data, a mirror leg, ...)
+  TSK_POOL_VOLUME_FLAG_HIDDEN = 0x0004,
+  /// LVM: get_img_info fails for it (a segment type other than linear or
+  /// striped, or a physical volume that is not a member of the pool)
+  TSK_POOL_VOLUME_FLAG_NOT_OPENABLE = 0x0008,
 } TSK_POOL_VOLUME_FLAGS;
+// clang-format on
 
 #define TSK_POOL_VOL_INFO_TAG 0x50564F4C
 

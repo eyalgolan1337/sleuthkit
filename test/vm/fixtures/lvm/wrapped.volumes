@@ -1,0 +1,8 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image wrapped: the metadata text wraps around the end of the metadata area: its first 512 bytes are the last sector of the area, the rest follows the header.
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_wrapped	2Fz3Ot-INBV-Mcxg-ewf9-RlIT-9R6M-Wl4iLc	2048	8
+pv	pv0	wrapped.img	0	9437184	iEc0iV-4XaB-ghCJ-tWOn-JD9o-yzLP-eyEikM	8	mda
+lv	0	data	8388608	linear	visible	openable	87102d1725e59ab89312f13eaa62c679b50095061c18f5b203212857c1ee2d74	wrapped-data.manifest	0+8:pv0@0
+image	wrapped.img	9437184	da5d05183414db60b1b33f68d42a90d1d99010cf5fe389e66dd2581a7197db52

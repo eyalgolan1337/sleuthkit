@@ -19,8 +19,8 @@ TSK_IMG_INFO  --tsk_vs_open-->  TSK_VS_INFO  --part_list-->  TSK_VS_PART_INFO
 
 - Client code includes only `tsk/libtsk.h`. `tsk/vs/tsk_vs.h` says it is not meant to be included directly.
 - `tsk/vs/` is plain C. The public API (and the inline C++ wrappers `TskVsInfo` and `TskVsPartInfo`) is in `tsk_vs.h`; internal prototypes are in `tsk_vs_i.h`. `mm_open.c` holds open/close and autodetection, `mm_part.c` the partition list, `mm_io.c` the read functions, `mm_types.c` the type-name table. Each format has one file: `dos.c` (MBR and extended tables), `gpt.c`, `bsd.c`, `sun.c`, `mac.c` (Apple Partition Map).
-- `tsk/pool/` is C++ (built as C++14) behind a C API. The C API is in `tsk_pool.h` and implemented in `pool_open.cpp`, `pool_read.cpp`, `pool_types.cpp`. The classes are `TSKPool` (abstract, `tsk_pool.hpp`), `APFSPool` (`tsk_apfs.hpp`, `apfs_pool.cpp`), `LVMPool` (`tsk_lvm.hpp`, `lvm_pool.cpp`), and the template `TSKPoolCompat<T>` (`pool_compat.hpp`) with its subclasses `APFSPoolCompat` and `LVMPoolCompat`, which embed and fill the C struct. `img_bfio_handle.c` is a C file.
-- Each directory has its own `Makefile.am` building a convenience library (`tsk/vs/Makefile.am`: `libtskvs_la_SOURCES`; `tsk/pool/Makefile.am`: `libtskpool_la_SOURCES`). The Visual Studio project `win32/libtsk/libtsk.vcxproj` compiles only the five APFS/common pool sources (`apfs_pool_compat.cpp`, `apfs_pool.cpp`, `pool_open.cpp`, `pool_read.cpp`, `pool_types.cpp`), not `lvm_pool*.cpp` or `img_bfio_handle.c`, so the Windows build has no LVM.
+- `tsk/pool/` is C++ (built as C++14) behind a C API. The C API is in `tsk_pool.h` and implemented in `pool_open.cpp`, `pool_read.cpp`, `pool_types.cpp`. The classes are `TSKPool` (abstract, `tsk_pool.hpp`), `APFSPool` (`tsk_apfs.hpp`, `apfs_pool.cpp`), `LVM2Pool` (the fork's native LVM pool, `lvm2_pool_compat.hpp`, `lvm2_pool.cpp`, on the metadata reader in `lvm2_metadata.hpp`/`.cpp`), and the template `TSKPoolCompat<T>` (`pool_compat.hpp`) with its subclasses `APFSPoolCompat` and `LVM2PoolCompat`, which embed and fill the C struct. The upstream libvslvm wrapper (`LVMPool` in `tsk_lvm.hpp` and `lvm_pool.cpp`, `LVMPoolCompat` in `lvm_pool_compat.hpp`/`.cpp`) is still in the tree, unchanged and unused: nothing includes it and its sources are not compiled (see "Optional dependencies"). `img_bfio_handle.c` is a C file.
+- Each directory has its own `Makefile.am` building a convenience library (`tsk/vs/Makefile.am`: `libtskvs_la_SOURCES`; `tsk/pool/Makefile.am`: `libtskpool_la_SOURCES`). The Visual Studio project `win32/libtsk/libtsk.vcxproj` compiles the five APFS/common pool sources (`apfs_pool_compat.cpp`, `apfs_pool.cpp`, `pool_open.cpp`, `pool_read.cpp`, `pool_types.cpp`) and the native LVM pool's (`lvm2_metadata.cpp`, `lvm2_pool.cpp`; added in #66 without a Windows build to check them), not the wrapper's `lvm_pool*.cpp` or `img_bfio_handle.c`.
 - `tsk/img/pool.hpp` defines `IMG_POOL_INFO`, the image subtype that represents one pool volume. It records `pool_info` and `pvol_block`.
 
 ## Units and offsets
@@ -37,8 +37,9 @@ Mixing these up is the most common mistake in this area.
 | `tsk_vs_part_read_block` `a_addr` | sectors | start of the partition |
 | `tsk_pool_open_img*` `offset`, `TSK_POOL_INFO.img_offset` | bytes | start of image |
 | `tsk_pool_read` `a_off` | bytes | start of the pool (`img_offset` is added) |
-| `TSK_POOL_INFO.block_size`, `.num_blocks` | APFS: container block size and count. LVM: both are 0. | |
-| `TSK_POOL_VOLUME_INFO.block` | APFS: block number of the volume superblock. LVM: no volume list (see below); the `pvol_block` value is logical volume index + 1. | start of the pool (APFS) |
+| `TSK_POOL_INFO.block_size`, `.num_blocks` | APFS: container block size and count. LVM: 512, and the size of the volume group (every extent of every physical volume) in 512-byte sectors. | |
+| `TSK_POOL_VOLUME_INFO.block` | APFS: block number of the volume superblock. LVM: logical volume index + 1, a number, not a location. Either way it is the `pvol_block` to pass to `get_img_info`. | start of the pool (APFS) |
+| `TSK_POOL_VOLUME_INFO.num_blocks` | APFS: container blocks allocated to the volume. LVM: the volume's size in 512-byte sectors. | |
 | `tsk_fs_open_img*` `a_offset` | bytes | start of the image that is passed in; for an LVM pool image, pass `pool->img_offset` (see below) |
 
 The byte offset of a partition in the image is always:
@@ -182,26 +183,37 @@ TSK_IMG_INFO* (*get_img_info)(const struct _TSK_POOL_INFO *pool, TSK_DADDR_T pvo
 ### Opening
 
 - A pool can start at any byte offset: offset 0 of an image, or the start of a partition. `tsk_pool_open_sing(part, type)` derives the offset from the partition and calls `tsk_pool_open_img_sing`.
-- All four open functions return NULL on error. The array variants exist for pools that span several devices, but both `APFSPool` and `LVMPool` throw unless exactly one member is given, so in practice only single-member pools open.
-- `TSK_POOL_TYPE_DETECT` tries APFS, then LVM when LVM support is compiled in. APFS is recognised by reading and checksum-validating the container (NX) superblock; the constructor then selects the checkpoint superblock with the highest transaction id, falling back to block 0.
-- Error codes: an explicitly requested type that fails to parse gives `TSK_ERR_POOL_UNKTYPE` with the C++ exception text as the error string. A failed `DETECT`, an unknown type, and `TSK_POOL_TYPE_LVM` in a build without libvslvm all give `TSK_ERR_POOL_UNSUPTYPE`. For a failed `DETECT` the error string is just `"0"`; the real reason is printed to stderr only when `tsk_verbose` is set.
+- All four open functions return NULL on error. The array variants exist for pools that span several devices, but both `APFSPool` and `LVM2Pool` throw unless exactly one member is given, so only single-member pools open (LVM volume groups opened from several physical volumes: #69).
+- `TSK_POOL_TYPE_DETECT` tries APFS, then LVM, in every build. APFS is recognised by reading and checksum-validating the container (NX) superblock; the constructor then selects the checkpoint superblock with the highest transaction id, falling back to block 0. LVM is recognised by the physical volume's label and metadata (see "LVM pools").
+- Error codes: an explicitly requested type that fails to parse gives `TSK_ERR_POOL_UNKTYPE` with the C++ exception text as the error string. A failed `DETECT` and an unknown type give `TSK_ERR_POOL_UNSUPTYPE`. For a failed `DETECT` the error string is just `"0"`; the real reason (the last type tried, so LVM's) is printed to stderr only when `tsk_verbose` is set.
 - `tsk_pool_open_sing` and `tsk_pool_open` validate the partition pointer (in `tsk_pool_open`, each `parts[i]`) and the partition's `vs` pointer and tag (`TSK_ERR_POOL_ARG`). `tsk_pool_open_img` validates nothing: `imgs`, `offsets` and `num_imgs` must be correct. It reports `TSK_ERR_POOL_ARG` ("out of memory") only if building its member vectors throws `std::bad_alloc`.
 
 ### Pool volumes
 
-`pool->vol_list` is a `next`/`prev` linked list of `num_vols` entries of `TSK_POOL_VOLUME_INFO` (it is NULL when there are no volumes). Only APFS fills it. For APFS the fields are:
+`pool->vol_list` is a `next`/`prev` linked list of `num_vols` entries of `TSK_POOL_VOLUME_INFO` (it is NULL when there are no volumes). The fields are:
 
-| Field | APFS |
-|---|---|
-| `block` | block number of the volume superblock |
-| `num_blocks` | blocks allocated to the volume |
-| `desc` | volume name |
-| `password_hint` | set only when `TSK_POOL_VOLUME_FLAG_ENCRYPTED` is set, otherwise NULL |
-| `flags` | `ENCRYPTED`, `CASE_SENSITIVE` |
+| Field | APFS | LVM |
+|---|---|---|
+| `index` | 0-based position | 0-based position in the metadata's `logical_volumes` |
+| `block` | block number of the volume superblock | `index` + 1 |
+| `num_blocks` | blocks allocated to the volume | volume size in 512-byte sectors |
+| `desc` | volume name | logical volume name |
+| `password_hint` | set only when `TSK_POOL_VOLUME_FLAG_ENCRYPTED` is set, otherwise NULL | NULL |
+| `flags` | `ENCRYPTED`, `CASE_SENSITIVE` | `HIDDEN`, `NOT_OPENABLE` (the fork's) |
 
-For APFS, `vol->block` is the value to pass as `pvol_block` to `get_img_info`.
+For both, `vol->block` is the value to pass as `pvol_block` to `get_img_info`. The command-line tools take the same number through their pool-volume option (`-B`), where 0 means "no pool"; that is why LVM uses index + 1.
 
-**LVM has no volume list in 4.15.** `LVMPool` sets `num_vols` to 0 and `LVMPoolCompat` has no `init_volumes`, so `vol_list` is NULL. The logical volumes can only be listed through `poolstat` (which prints identifier and name of each, in libvslvm index order, without the index), and the caller must supply `pvol_block` = logical volume index + 1 itself. `LVMPoolCompat::getImageInfo` returns NULL for `pvol_block == 0` or an index libvslvm does not have (without setting a TSK error). The command-line tools take the same number through their pool-volume option, where 0 means "no pool"; that is why LVM uses index + 1.
+### LVM pools
+
+The native LVM pool (`LVM2Pool`, the fork's, #6) reads LVM2 metadata itself; libvslvm and libbfio are not used. `lvm2_metadata.cpp` starts with a description of the on-disk format.
+
+- **What opens.** A physical volume: in one of the first four 512-byte sectors at the pool offset, a label `LABELONE` of type `LVM2 001` that names its own sector and has a correct checksum. The label's physical volume header lists the metadata areas; each area's header (checksum, magic, version 1, its own offset) names the committed copy of the volume group's text metadata, which may wrap around the end of the area (it then goes on right after the header) and must match its checksum. Older copies left in the area are never looked at. If the physical volume has several metadata areas, the text with the highest `seqno` is used. LVM1 is not recognised. A physical volume without a metadata area (or with none that holds valid text) has no copy of the metadata and does not open alone.
+- **Volume list.** Every logical volume of the metadata, in the metadata's order, hidden ones included (a thin pool's `_tdata` and `_tmeta`, `lvol0_pmspare`, mirror and raid legs). `TSK_POOL_VOLUME_FLAG_HIDDEN` marks a volume whose `status` has no `VISIBLE`. `TSK_POOL_VOLUME_FLAG_NOT_OPENABLE` marks a volume that `get_img_info` cannot give an image for: a segment of a type other than `striped` (which is also how LVM writes a linear segment: `stripe_count = 1`) or `linear`, a segment on a physical volume other than the one the pool was opened from, or segments that do not make sense (a gap, more extents than the physical volume has). A pool opened from one physical volume of a larger volume group still lists every volume of the group.
+- **Pool fields.** `block_size` is 512 whatever the device's sector size, `num_blocks` the volume group's size in sectors, `img_offset` the byte offset of the physical volume in the image.
+- **`poolstat`** (`pstat`) keeps the upstream layout: `Volume group <id>`, `Type: LVM`, then for each volume, in index order, `+-> Volume <id>` and `Name: <name>`. The identifiers are the metadata's (`xxxxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxxxx`). The n-th volume printed is `-B n`. Hidden and not-openable volumes are listed like the others; the flags are only in the API.
+- **No volume is readable yet.** `get_img_info` returns NULL for every volume, with `TSK_ERR_POOL_GENPOOL` (`TSK_ERR_POOL_ARG` for a `pvol_block` of 0 or past the last volume) and no error string. Linear volumes become readable in #67, striped ones in #70.
+- **Errors.** Opening sets `TSK_ERR_POOL_UNKTYPE` (type asked for) or `TSK_ERR_POOL_UNSUPTYPE` (detection), like APFS. The exception texts are the upstream wrapper's: `Unable to open LVM handle` (no LVM2 label), `Unable to retrieve LVM volume group` (no valid metadata), `Only single physical volume LVM pools are currently supported`.
+- **Limits.** The metadata text is at most 64 MiB, sections nest at most 16 deep. Numbers other than non-negative integers that fit 64 bits are parsed and ignored.
 
 ### From pool volume to image to file system
 
@@ -211,12 +223,12 @@ There is no direct "open file system on pool" function that works (see the traps
 2. `pool_img = pool->get_img_info(pool, vol->block)`. This returns a new `TSK_IMG_INFO` with `itype == TSK_IMG_TYPE_POOL`, or NULL on error.
 3. `fs = tsk_fs_open_img_decrypt(pool_img, offset, fstype, password)` (or `tsk_fs_open_img`). The tools pass the same byte offset they opened the pool at.
 
-`TskAuto::findFilesInPool` (`tsk/auto/auto.cpp`) does steps 1 and 2 but then calls the internal `apfs_open(pool_img, 0, TSK_FS_TYPE_APFS, "")` directly, and it handles only APFS: any other `ctype` (that is, LVM) is reported as `TSK_ERR_POOL_UNSUPTYPE`.
+`TskAuto::findFilesInPool` (`tsk/auto/auto.cpp`) does steps 1 and 2 but then calls the internal `apfs_open(pool_img, 0, TSK_FS_TYPE_APFS, "")` directly, and it handles only APFS: any other `ctype` (that is, LVM) is reported as `TSK_ERR_POOL_UNSUPTYPE` (until #68).
 
 The pool image copies `size`, `sector_size`, `num_img` and the `images` pointer from the underlying image (the name array is shared, not copied) and has its own read cache and `cache_lock`. What it represents differs by type:
 
 - **APFS.** The pool image is a pass-through to the whole underlying image: `size` is the underlying image size and reads use the same absolute offsets. It exists to carry `pool_info` and `pvol_block` to the APFS file system code. `apfs_open` (`tsk/fs/apfs_open.cpp`) requires a pool image and `TSK_FS_TYPE_APFS`, ignores the offset argument, and takes the volume from `pvol_block`. Conversely, APFS cannot be opened on a non-pool image.
-- **LVM.** The pool image reads the logical volume: `size` is the logical volume size, and `lvm_logical_volume_img_read` subtracts `pool->img_offset` from the requested offset before reading the volume. So byte 0 of the logical volume is at offset `pool->img_offset` in the pool image, not at 0. Open the file system at `pool->img_offset` (any type, including `TSK_FS_TYPE_DETECT`); this coincides with 0 only when the pool starts at the beginning of the image. See "Known defects and traps" for the consequence at the end of the volume.
+- **LVM.** There is no pool image yet: `get_img_info` fails for every volume until #67. The convention it will follow is the upstream wrapper's, which the tools rely on: byte 0 of the logical volume is at offset `pool->img_offset` in the pool image, not at 0, so the file system is opened at `pool->img_offset` (any type, including `TSK_FS_TYPE_DETECT`).
 
 ### Example: open every APFS volume in a container
 
@@ -254,11 +266,11 @@ int walk_apfs_pool(const TSK_VS_PART_INFO *part, const char *password)
 }
 ```
 
-LVM cannot use this loop because `vol_list` is NULL. Iterate over logical volume indexes the caller already knows, call `pool->get_img_info(pool, index + 1)`, and open with `tsk_fs_open_img(pool_img, pool->img_offset, TSK_FS_TYPE_DETECT)`. Check `pool->ctype` at run time to choose; client code does not need the `HAVE_LIBVSLVM` macro.
+An LVM pool is walked with the same loop: skip the volumes flagged `TSK_POOL_VOLUME_FLAG_NOT_OPENABLE` (and usually the `HIDDEN` ones), and open the file system with `tsk_fs_open_img(pool_img, pool->img_offset, TSK_FS_TYPE_DETECT)`. Check `pool->ctype` at run time to choose; no feature macro is involved. Until #67 `get_img_info` fails for every LVM volume, so today the loop only lists them.
 
 ### Reading and unallocated space
 
-- `tsk_pool_read` reads raw bytes from the underlying image at `a_off` plus the pool's image offset. It takes a non-const `TSK_POOL_INFO *` although the open functions return a const pointer, so a cast is needed. For LVM it is the same raw pass-through over the physical volume, not a read through logical volumes.
+- `tsk_pool_read` reads raw bytes from the underlying image at `a_off` plus the pool's image offset. It takes a non-const `TSK_POOL_INFO *` although the open functions return a const pointer, so a cast is needed. For LVM it is the same raw pass-through over the physical volume the pool was opened from, not a read through logical volumes.
 - `tsk_pool_unallocated_runs` returns a linked list of `TSK_FS_ATTR_RUN` (`addr` and `len` in pool blocks, `offset` cumulative) that the caller frees with `tsk_fs_attr_run_free`. It returns NULL when there are no runs, on allocation failure, and always for LVM, which does not implement it.
 - Neither function checks its pool argument.
 
@@ -267,10 +279,11 @@ LVM cannot use this loop because `vol_list` is NULL. Iterate over logical volume
 | Feature | Macro | Notes |
 |---|---|---|
 | APFS pools | none | always built |
-| LVM pools (`LVMPool`, `LVMPoolCompat`) | `HAVE_LIBVSLVM` | needs libvslvm, which in turn needs libbfio; when libbfio is not found, `configure` skips the libvslvm check and silently builds without LVM (`ax_libvslvm=no`). The devcontainer configures with `--without-libbfio`, so LVM is off in the reference build |
-| `img_bfio_handle.{h,c}` (libbfio adapter over `TSK_IMG_INFO`) | `HAVE_LIBBFIO` | used only by LVM |
+| LVM pools (`LVM2Pool`, `LVM2PoolCompat`) | none | always built, no library |
+| The upstream libvslvm wrapper (`LVMPool`, `LVMPoolCompat`) | `HAVE_LIBVSLVM` | unused since #66. `lvm_pool.cpp` and `lvm_pool_compat.cpp` are no longer in `libtskpool_la_SOURCES` (they are in `EXTRA_DIST`, so `make dist` still ships them) and `pool_open.cpp` no longer includes `lvm_pool_compat.hpp`. The files are byte-identical to upstream's, to keep merges easy; don't edit them. `configure` still probes libvslvm and libbfio and defines the macros; nothing in the LVM path tests them |
+| `img_bfio_handle.{h,c}` (libbfio adapter over `TSK_IMG_INFO`) | `HAVE_LIBBFIO` | still compiled; only the unused wrapper called it |
 
-The macros come from the generated `tsk/tsk_config.h` via `tsk/base/tsk_base_i.h`; the project files under `win32/` do not define them and do not compile the LVM sources. The sources test the macro with both `#if HAVE_LIBVSLVM` and `#ifdef HAVE_LIBVSLVM`; keep new code consistent with the file being edited. `pool_types.cpp` lists `lvm` as a pool type name whether or not it is built. See `build-and-test.md` for configure options.
+The macros come from the generated `tsk/tsk_config.h` via `tsk/base/tsk_base_i.h`; the project files under `win32/` do not define them. See `build-and-test.md` for configure options.
 
 ## Conventions shared by both layers
 
@@ -284,8 +297,9 @@ The macros come from the generated `tsk/tsk_config.h` via `tsk/base/tsk_base_i.h
 ## Modifying the library
 
 - **New volume system format.** Add the opener prototype to `tsk_vs_i.h`, the enum value to `TSK_VS_TYPE_ENUM`, a row to `vs_open_table` in `mm_types.c`, a `case` in the non-detect switch of `tsk_vs_open`, a probe with explicit conflict handling in its detect branch, and the source file to `libtskvs_la_SOURCES` in `tsk/vs/Makefile.am` and to `win32/libtsk/libtsk.vcxproj`. An opener must allocate the struct with `tsk_malloc` (which zeroes), set `tag`, `vstype`, `img_info`, `offset`, `block_size` and `close`, add entries with `tsk_vs_part_add` (the `desc` string must be heap-allocated because `tsk_vs_part_free` frees it), and finish with `tsk_vs_part_unused`.
-- **New pool type.** Derive from `TSKPool`, wrap it in a `TSKPoolCompat<T>` subclass that fills `vol_list` and implements `poolstat` and `getImageInfo`, then add it to `tsk_pool_open_img`, `pool_type_table` in `pool_types.cpp`, and `TSK_POOL_TYPE_ENUM`, and the sources to `libtskpool_la_SOURCES` in `tsk/pool/Makefile.am` and to `win32/libtsk/libtsk.vcxproj`. Fill `vol_list` in the compat constructor (as `APFSPoolCompat::init_volumes` does) and set `num_vols` to match, or callers cannot enumerate volumes. `TskAuto::findFilesInPool` (`tsk/auto/auto.cpp`) branches on `pool->ctype` and needs a matching case.
-- The top-level `Makefile.am` installs `tsk/pool/lvm_pool_compat.hpp` (and the other pool `.hpp` files), but `lvm_pool_compat.hpp` includes `tsk/base/tsk_base_i.h` and `tsk_lvm.hpp`, neither of which is installed. Treat the pool C++ headers as internal; external code should use the C API.
+- **New pool type.** Derive from `TSKPool`, wrap it in a `TSKPoolCompat<T>` subclass that fills `vol_list` and implements `poolstat` and `getImageInfo`, then add it to `tsk_pool_open_img`, `pool_type_table` in `pool_types.cpp`, and `TSK_POOL_TYPE_ENUM`, and the sources to `libtskpool_la_SOURCES` in `tsk/pool/Makefile.am` and to `win32/libtsk/libtsk.vcxproj`. Fill `vol_list` in the compat constructor (as `APFSPoolCompat::init_volumes` and `LVM2PoolCompat::init_volumes` do) and set `num_vols` to match, or callers cannot enumerate volumes. Allocate `vol_list` with `new[]` and each `desc` with `new char[]`: `~TSKPoolCompat` frees them. `TskAuto::findFilesInPool` (`tsk/auto/auto.cpp`) branches on `pool->ctype` and needs a matching case.
+- The top-level `Makefile.am` installs `tsk/pool/lvm_pool_compat.hpp` (and the other upstream pool `.hpp` files), but `lvm_pool_compat.hpp` includes `tsk/base/tsk_base_i.h` and `tsk_lvm.hpp`, neither of which is installed. The native LVM pool's headers (`lvm2_metadata.hpp`, `lvm2_pool_compat.hpp`) are internal and not installed. Treat the pool C++ headers as internal; external code should use the C API.
+- `pool_open.cpp` and the flags enum in `tsk_pool.h` keep upstream's two-space style: the fork's edits there sit between `// clang-format off` and `// clang-format on`.
 
 ## Unit tests (`unit_tests/pool/`)
 
@@ -296,10 +310,10 @@ The pool layer's CppUnit tests are one program, `test_pool`, run by `make check`
 | `test_pool.cpp` | `main`: every fixture in the CppUnit registry, or the suites whose names contain the argument |
 | `lvm_fixture.h`, `lvm_fixture.cpp` | `pooltest::read_fixture_record`: the record of an LVM Fixture image (`<fixture>.volumes`: the volume group, each physical volume with its image and pool offset, each logical volume in metadata order with its size, type, hidden and openable flags, content hash and Manifest, each image), and `lvm_fixture_names` |
 | `lvm_fixture_test.cpp` | The record reader on hand-made records (every field; malformed ones rejected), and every committed record with its unpacked images and Manifests |
-| `lvm_open_test.cpp` | Each physical volume of each Fixture image opened at its pool offset with `tsk_pool_open_img_sing`, and the members of each two-member volume group together with `tsk_pool_open_img`, autodetected and as `TSK_POOL_TYPE_LVM`. Until #66 they assert today's result: NULL with `TSK_ERR_POOL_UNSUPTYPE` |
+| `lvm_open_test.cpp` | The native LVM pool (#66). Each physical volume with a metadata area, of each Fixture image, opened at its pool offset with `tsk_pool_open_img_sing` (and the fixture `partition` with `tsk_pool_open_sing`), autodetected and as `TSK_POOL_TYPE_LVM`: the pool's fields and the volume list against the record (order, names, sizes, both flags), `get_img_info` failing for every volume. `poolstat`'s layout. Metadata that wraps (`wrapped`), a stale copy (`stale`). On changed copies of `wrapped.img`, written to the test data directory for the test: a bad text checksum, bad label and header checksums, the label in each of the first four sectors, an LVM1 label. No pool: zeros, a tiny image, a physical volume without a metadata area alone. An APFS container still detected as APFS. The members of each two-member volume group together: no pool before #69 |
 | `pool_test_data.h` | `pooltest::data_path`: where the test data is |
 
-**Test data.** Before the tests run, `make check` unpacks into the build directory, which `test_pool` finds through `POOL_TEST_DATA_DIR`: `lvm/` holds the LVM Fixture images, their records and their ext4 volumes' Manifests from `test/vm/fixtures/lvm/` (see `test/vm/README.md`, "LVM fixture images"); `xfs/v5.manifest` is the Manifest of the XFS volume of the fixture `single`, which its record names as `../xfs/v5.manifest`. A record names files by their uncompressed names. The images are sparse.
+**Test data.** Before the tests run, `make check` unpacks into the build directory, which `test_pool` finds through `POOL_TEST_DATA_DIR`: `lvm/` holds the LVM Fixture images, their records and their ext4 volumes' Manifests from `test/vm/fixtures/lvm/` (see `test/vm/README.md`, "LVM fixture images"); `xfs/v5.manifest` is the Manifest of the XFS volume of the fixture `single`, which its record names as `../xfs/v5.manifest`; `apfs/container.img` is a 1 MiB APFS container with one empty volume (`test/vm/fixtures/apfs/`, see its `README.md`). A record names files by their uncompressed names. The images are sparse.
 
 | Fixture | Physical volumes | Logical volumes (metadata order) |
 | --- | --- | --- |
@@ -310,6 +324,8 @@ The pool layer's CppUnit tests are one program, `test_pool`, run by `make check`
 | `hidden` | one, whole disk | `data`, `pool` (thin pool), `thin` (thin volume), and hidden `lvol0_pmspare`, `pool_tmeta`, `pool_tdata` |
 | `partition` | one, in a GPT partition at 2 MiB | `inpart` |
 | `nomda` | two, the second without a metadata area | `onpv0`, `onpv1` |
+| `wrapped` | one, whole disk; its metadata text wraps around the end of the metadata area | `data` |
+| `stale` | one, whole disk; an older copy of the metadata (seqno 1, one volume) lies before the current one (seqno 2) | `first`, `second` |
 
 ## Where upstream documentation is wrong or missing
 
@@ -317,7 +333,6 @@ The pool layer's CppUnit tests are one program, `test_pool`, run by `make check`
 - `tsk/docs/vs.dox` (section `vs_open2`) says the partition starting offset is relative to the start of the disk image. It is in sectors relative to `vs->offset`.
 - `tsk/docs/pool.dox` is a stub that says "This section is not complete". It does not describe `get_img_info` or the file system hand-off.
 - `tsk_pool.h` documents the volume tag as `TSK_POOL_VOLUME_INFO_TAG`; the macro that exists is `TSK_POOL_VOL_INFO_TAG`.
-- `LVMPool::read` carries a "TODO implement" comment; what it actually does is the raw pass-through described above.
 ## Known defects and traps
 
 Each item was confirmed in the source. Line numbers are for 4.15.0 and will drift; search for the symbol.
@@ -326,14 +341,13 @@ Each item was confirmed in the source. Line numbers are for 4.15.0 and will drif
 2. **Tools test the wrong code after a pool open.** `tools/fstools/fsstat.cpp`, `fls.cpp`, `blkls.cpp`, `tools/pooltools/pstat.cpp`, `tools/autotools/tsk_recover.cpp` and others compare against `TSK_ERR_FS_UNSUPTYPE` after `tsk_pool_open_img_sing`, which never matches. Do not copy that check.
 3. **Failed VS autodetection usually leaves the error code at 0.** In the "nothing found" branch of `tsk_vs_open` (`mm_open.c`), `TSK_ERR_VS_UNKTYPE` is set only when `detectDiskEncryption` returns NULL, which happens only when its allocation fails. In the normal case it returns a result of type `ENCRYPTION_DETECTED_NONE`, and `tsk_vs_open` returns NULL with no error set. Test the return value, not the error code.
 4. **Leaked DOS handle in autodetection.** In `tsk_vs_open`, when both DOS and BSD open, `prev_vs` is overwritten with the BSD handle and the DOS `TSK_VS_INFO` is never closed (the code that closed it is commented out).
-5. **LVM pool image offsets are shifted by `img_offset`.** `lvm_logical_volume_img_read` (`lvm_pool_compat.cpp`) subtracts `pool_info->img_offset` from every offset, but the pool image's `size` is the logical volume size and `tsk_img_read` rejects or truncates reads against that `size` before the subtraction. For a pool that does not start at image offset 0, the file system must be opened at `img_offset` (not 0), and the last `img_offset` bytes of the logical volume cannot be read through `tsk_img_read`. An offset below `img_offset` becomes a negative volume offset.
-6. **LVM pools have no volume list.** `LVMPool` sets `block_size`, `num_blocks` and `num_vols` to 0 and nothing fills `vol_list`, so `vol_list` is NULL and the caller must know the logical volume index. `LVMPoolCompat::poolstat` and `getImageInfo` return failure on libvslvm errors without setting a TSK error.
-7. **`TskAuto::findFilesInPool` reads a freed pool.** For any pool that is not APFS (in practice LVM, which `hasPool` detects in a build with libvslvm), it calls `tsk_pool_close(pool)` and then formats `pool->ctype` into the error string, a use-after-free. LVM pools are never searched by `TskAuto`.
+5. **No LVM volume is readable yet.** The native LVM pool (#66) opens a volume group from one physical volume and lists its volumes, but `get_img_info` returns NULL for every one of them (`TSK_ERR_POOL_GENPOOL`). Linear volumes: #67. Volume groups opened from several physical volumes: #69, until then `tsk_pool_open` and `tsk_pool_open_img` with more than one member fail, and a volume with a segment on another physical volume is flagged `NOT_OPENABLE`. Striped segments: #70. Thin volumes: #64.
+6. **The LVM parser is not hardened yet (#71).** It rejects what lvm2 rejects (bad checksums, a wrong magic, text that does not parse) and bounds its allocations, but it has not been tested against deliberately corrupt metadata beyond the cases in `lvm_open_test.cpp`. A `std::bad_alloc` from a pool constructor still escapes the C entry points (see "Exceptions").
+7. **`TskAuto::findFilesInPool` reads a freed pool, and does not walk LVM pools.** It handles only APFS. For any other pool, when the subclass's `filterPool` lets it continue, it calls `tsk_pool_close(pool)` and then formats `pool->ctype` into the error string of the `TSK_ERR_POOL_UNSUPTYPE` it registers: a use-after-free. Since #66 an LVM physical volume opens as a pool in every build (`hasPool` is true for it, so a partition holding one is treated as a pool, not tried as a file system), which makes this reachable in the fork's builds for subclasses that walk pools, such as `TskIsImageSupported`. #68 fixes it and walks LVM pools. `findFilesInPool` also leaks the pool when `filterPool` returns `TSK_FILTER_SKIP` (the default) or `TSK_FILTER_STOP`: it returns without closing it (any pool type).
 8. **`tsk_vs_part_read` has no bounds check against the partition.** It reads at `a_off` from the partition start and is limited only by the image size, so it reads past the end of the partition. Clamp to `part->len * vs->block_size` in the caller. The block variants are also unchecked.
 9. **The trailing unallocated entry ignores `vs->offset`.** `tsk_vs_part_unused` (`mm_part.c`) compares partition ends, which are relative to `vs->offset`, with `img_info->size / block_size`, so for a volume system opened at a non-zero offset the last `Unallocated` entry extends past the end of the image by `vs->offset`.
 10. **`TskAuto` drops `vs->offset`.** The partition callback in `tsk/auto/auto.cpp` (the one that calls `hasPool`, `findFilesInPool` and `findFilesInFsRet`) passes `start * vs->block_size` without adding `vs->offset`, unlike `tsk_pool_open_sing` and `tsk_fs_open_vol`, for both pools and file systems. `mmls -r` (`tools/vstools/mmls.cpp`) records recursion offsets the same way. Both are only correct for a volume system at offset 0.
 11. **`slot_num` and `table_num` are `int8_t`.** `gpt_load_table` passes the entry index (up to 8191) as `slot`, so GPT entries from index 128 on get wrapped, negative slot numbers, and index 255 becomes -1, the value used for synthesized and metadata entries. `dos_load_ext_table` allows table depth 128, which wraps to -128 in `table_num`. Do not use `slot_num < 0` alone to recognise synthesized entries; use `flags` and `desc`.
 12. **Unvalidated arguments.** `tsk_pool_open_img`, `tsk_pool_read` and `tsk_pool_unallocated_runs` check nothing. `tsk_vs_type_toid*` and `tsk_pool_type_toid*` dereference a NULL string.
 13. **Misnamed pool type helper.** `pool_types.cpp` defines `TSK_POOL_TYPE_ENUM tsk_fs_type_supported()` with C++ linkage and no declaration in any header. There is no usable `tsk_pool_type_supported`. `tsk_pool_type_print` prints the heading "Supported file system types:".
-14. **A missing check in the tools.** `fsstat.cpp` and its siblings in `tools/fstools/` assign the result of `get_img_info` to `img` and evaluate `img->sector_size` for the offset argument of `tsk_fs_open_img_decrypt` with no NULL check, so a failed `get_img_info` (for example an invalid LVM index) crashes the tool. New code should check the pool image itself, as the example above does.
-15. **The pool unit tests assume a build without libvslvm.** Until #66, `unit_tests/pool/lvm_open_test.cpp` expects every LVM Fixture image to fail to open with `TSK_ERR_POOL_UNSUPTYPE`, autodetected and as `TSK_POOL_TYPE_LVM`. That holds in the fork's builds (the devcontainer configures `--without-libbfio`, so `HAVE_LIBVSLVM` is off; Visual Studio doesn't compile the LVM sources). In a build with libvslvm, `LVMPoolCompat` would open the single-member fixtures, and those tests would fail.
+14. **A missing check in the tools.** `fsstat.cpp` and its siblings in `tools/fstools/` assign the result of `get_img_info` to `img` and evaluate `img->sector_size` for the offset argument of `tsk_fs_open_img_decrypt` with no NULL check, so a failed `get_img_info` crashes the tool with a segmentation fault. Since #66 that is every `-B` on an LVM pool (no volume is readable yet); from #67 on, a `-B` naming a volume that is not openable or does not exist. New code should check the pool image itself, as the example above does.

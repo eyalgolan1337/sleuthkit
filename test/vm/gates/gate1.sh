@@ -101,7 +101,7 @@ gate1_guest_build() {
         item_fail "the static guest build failed; see the log"
         return 1
     fi
-    item_note "built fls, icat, fsstat, istat, ils, ifind, blkls, tsk-harness, capture-ground-truth, tsk-corpus and check-tool, statically linked, in build/guest-static/bin"
+    item_note "built fls, icat, fsstat, istat, ils, ifind, blkls, mmls, pstat, tsk-harness, capture-ground-truth, tsk-corpus and check-tool, statically linked, in build/guest-static/bin"
 }
 
 # The Known failure list as a whole. Each comparison of gates 3 and 4 reads
@@ -155,6 +155,23 @@ gate1_lvm_fixtures() {
     return 1
 }
 
+# The pool volume list check's comparison (lib/pstat_check.py, #66) on
+# hand-made vgcfgbackup and pstat texts.
+gate1_pstat_check_selftest() {
+    local out rc=0 line
+    out=$("$VALIDATE_LIB/pstat_check.py" self-test 2>&1) || rc=$?
+    printf '%s\n' "$out"
+    if ((rc == 0)); then
+        item_note "$(tail -n1 <<<"$out")"
+        return 0
+    fi
+    while IFS= read -r line; do
+        item_fail "${line#FAIL }"
+    done < <(grep '^FAIL ' <<<"$out")
+    grep -q '^FAIL ' <<<"$out" || item_fail "pstat_check.py self-test exited with status $rc; see the log"
+    return 1
+}
+
 gate_1() {
     gate_begin 1 "Build, C++17/C++20 syntax and self-tests"
     run_check build "Build (configure if needed, make, check programs, compile_commands.json)" gate1_build
@@ -166,5 +183,6 @@ gate_1() {
     run_check known-failures "Known failure list: every line belongs to a comparison of gates 3 and 4" gate1_known_failures
     run_check xfs-fixtures "XFS fixture images match their expected Manifests" gate1_xfs_fixtures
     run_check lvm-fixtures "LVM fixture images rebuild byte-identically from their seed" gate1_lvm_fixtures
+    run_check pstat-check-selftest "Pool volume list comparison self-test (pstat_check.py)" gate1_pstat_check_selftest
     gate_end
 }

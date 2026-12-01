@@ -405,6 +405,8 @@ xcopy /E /Y "$(VCInstallDir)\redist\MSVC\$(VCToolsRedistVersion)\$(PlatformTarge
     <ClCompile Include="..\..\tsk\img\vmdk.c" />
     <ClCompile Include="..\..\tsk\pool\apfs_pool_compat.cpp" />
     <ClCompile Include="..\..\tsk\pool\apfs_pool.cpp" />
+    <ClCompile Include="..\..\tsk\pool\lvm2_metadata.cpp" />
+    <ClCompile Include="..\..\tsk\pool\lvm2_pool.cpp" />
     <ClCompile Include="..\..\tsk\pool\pool_open.cpp" />
     <ClCompile Include="..\..\tsk\pool\pool_read.cpp" />
     <ClCompile Include="..\..\tsk\pool\pool_types.cpp" />
@@ -535,6 +537,8 @@ xcopy /E /Y "$(VCInstallDir)\redist\MSVC\$(VCToolsRedistVersion)\$(PlatformTarge
     <ClInclude Include="..\..\tsk\img\vmdk.h" />
     <ClInclude Include="..\..\tsk\libtsk.h" />
     <ClInclude Include="..\..\tsk\pool\apfs_pool_compat.hpp" />
+    <ClInclude Include="..\..\tsk\pool\lvm2_metadata.hpp" />
+    <ClInclude Include="..\..\tsk\pool\lvm2_pool_compat.hpp" />
     <ClInclude Include="..\..\tsk\pool\pool_compat.hpp" />
     <ClInclude Include="..\..\tsk\pool\tsk_apfs.h" />
     <ClInclude Include="..\..\tsk\pool\tsk_apfs.hpp" />

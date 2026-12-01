@@ -1,0 +1,9 @@
+#tsk-lvm-fixture v1
+# LVM Fixture image stale: an older copy of the metadata (seqno 1, only the volume first) is left in the metadata area before the current one (seqno 2).
+# Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
+# "LVM fixture images".
+vg	tsk_stale	DqJE8B-ZBRG-gfRf-wq1p-qfrp-FCyX-WyzN5N	2048	16
+pv	pv0	stale.img	0	17825792	VobHYF-nfTP-iQTW-ETf7-Jski-4Qok-vgJJuJ	16	mda
+lv	0	first	8388608	linear	visible	openable	d0b13f1e4799cbba4e33d5f60786ba78fc67cd73fafb97716795765d9c0d2357	stale-first.manifest	0+8:pv0@0
+lv	1	second	8388608	linear	visible	openable	f739462e09dfa081f22143103e05b3eefda0abf9dfe0f365fb51cafde50648df	stale-second.manifest	0+8:pv0@8
+image	stale.img	17825792	a23cfa0737933271d5628c9f49641028ddc69b8ac465e9001ad2879300ca878e

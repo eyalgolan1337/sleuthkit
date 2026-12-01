@@ -6,6 +6,7 @@
 #
 #   test/vm/host-run.sh [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --tools GT-DIR [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh --pstat OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #
 # First it tries to write to IMAGE (an open for appending, which writes no
 # data) and to create a file in each READ-ONLY-DIR. Each attempt must fail:
@@ -26,22 +27,31 @@
 # (tools/fstools, tools/vstools), reading GT-DIR's ground-truth.manifest,
 # stat.txt and ifind-blocks.txt and writing to the directory OUT. Exit
 # status: run-tools.sh's (0 ran, 2 error), 3 and 127 as above.
+#
+# With --pstat, it runs the pool volume list check's Host side instead (#66),
+# after the same write attempts: test/vm/toolcheck/run-pstat.sh with pstat
+# and mmls of the normal build on PARTITION of IMAGE, a physical volume,
+# writing to the directory OUT. Exit status: run-pstat.sh's (0 ran, 2
+# error), 3 and 127 as above.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HARNESS=$REPO/build/vm-tools/tsk-harness
 
-gt_dir= pool_volume=
+gt_dir= pool_volume= pstat=
 if [[ ${1:-} == --tools ]]; then
     gt_dir=${2:-}
     shift 2
+elif [[ ${1:-} == --pstat ]]; then
+    pstat=1
+    shift
 fi
 if [[ ${1:-} == --pool-volume ]]; then
     pool_volume=${2:-}
     shift 2
 fi
 if (($# < 3)); then
-    sed -n '2,28p' "$0" >&2
+    sed -n '2,35p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3
@@ -86,6 +96,17 @@ done
 if ((writable)); then
     echo "host-run.sh: refusing to run: the paths above must be read-only (mounted :ro)" >&2
     exit 3
+fi
+
+if [[ -n $pstat ]]; then
+    for t in pooltools/pstat vstools/mmls; do
+        [[ -x $REPO/tools/$t ]] || {
+            echo "host-run.sh: $REPO/tools/$t is not built (test/vm/host-build.sh)" >&2
+            exit 127
+        }
+    done
+    PATH=$REPO/tools/pooltools:$REPO/tools/vstools:$PATH exec \
+        "$REPO/test/vm/toolcheck/run-pstat.sh" "$image" "$out" "$partition"
 fi
 
 if [[ -n $gt_dir ]]; then
