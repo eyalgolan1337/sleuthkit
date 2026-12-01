@@ -13,7 +13,7 @@ TESTS = test_pool
 check_PROGRAMS = test_pool
 
 test_pool_SOURCES = test_pool.cpp pool_test_data.h lvm_fixture.cpp \
-    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp
+    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp auto_pool_test.cpp
 
 # Test data, made before the tests run: the LVM Fixture images, their
 # records and Manifests unpacked into lvm/ (xz -d writes the images sparse),

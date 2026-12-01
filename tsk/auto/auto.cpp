@@ -463,10 +463,14 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
 
     // see if the super class wants to continue with this.
     TSK_FILTER_ENUM retval1 = filterPool(pool);
-    if (retval1 == TSK_FILTER_SKIP)
+    if (retval1 == TSK_FILTER_SKIP) {
+        tsk_pool_close(pool);
         return TSK_OK;
-    else if (retval1 == TSK_FILTER_STOP)
+    }
+    else if (retval1 == TSK_FILTER_STOP) {
+        tsk_pool_close(pool);
         return TSK_STOP;
+    }
 
     /* Only APFS pools are currently supported */
     if (pool->ctype == TSK_POOL_TYPE_APFS) {
@@ -525,10 +529,10 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
         }
     }
     else {
-        tsk_pool_close(pool);
         tsk_error_reset();
         tsk_error_set_errno(TSK_ERR_POOL_UNSUPTYPE);
         tsk_error_set_errstr("%d", pool->ctype);
+        tsk_pool_close(pool);
         registerError();
         return TSK_ERR;
     }
