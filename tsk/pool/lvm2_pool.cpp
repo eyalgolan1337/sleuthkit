@@ -6,14 +6,16 @@
 
 /**
  * \file lvm2_pool.cpp
- * The native LVM2 pool: opening a volume group from a physical volume and
- * listing its logical volumes.
+ * The native LVM2 pool: opening a volume group from a physical volume,
+ * listing its logical volumes and reading them through pool images.
  */
 #include "lvm2_pool_compat.hpp"
 
 #include "../base/tsk_base_i.h"
-#include "../img/tsk_img.h"
+#include "../img/pool.hpp"
+#include "../img/tsk_img_i.h"
 
+#include <algorithm>
 #include <climits>
 #include <new>
 #include <stdexcept>
@@ -117,30 +119,84 @@ LVM2Pool::load_volume_group(const LVM2Label &label)
 bool
 LVM2Pool::openable(const LVM2LogicalVolume &lv) const
 {
-    if (lv.segments.empty()) {
+    // The one member is the only physical volume there is to read.
+    if (lv.segments.empty() || _member_pv == nullptr ||
+        _vg.extent_size > UINT64_MAX / LVM2_SECTOR_SIZE ||
+        _member_pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
+        return false;
+    }
+    // Every byte of the volume and of the physical volume's extents it uses
+    // must have an offset (TSK_OFF_T) in the pool image and in the image.
+    const uint64_t max_bytes = static_cast<uint64_t>(INT64_MAX - _offset);
+    if (lv.extent_count > max_bytes / extent_bytes() ||
+        pe_start_bytes() > max_bytes) {
         return false;
     }
     uint64_t next_extent = 0;
     for (const LVM2Segment &seg : lv.segments) {
-        const uint64_t stripes = seg.stripes.size();
-        if ((seg.type != "striped" && seg.type != "linear") || stripes == 0 ||
-            seg.start_extent != next_extent ||
-            seg.extent_count % stripes != 0 ||
-            (stripes > 1 && seg.stripe_size == 0)) {
+        if ((seg.type != "striped" && seg.type != "linear") ||
+            seg.stripes.size() != 1 || seg.start_extent != next_extent) {
             return false;
         }
         next_extent += seg.extent_count;
-        const uint64_t per_stripe = seg.extent_count / stripes;
-        for (const LVM2Stripe &stripe : seg.stripes) {
-            // The one member is the only physical volume there is to read.
-            if (_member_pv == nullptr || stripe.pv_name != _member_pv->name ||
-                stripe.start_extent > _member_pv->pe_count ||
-                per_stripe > _member_pv->pe_count - stripe.start_extent) {
-                return false;
-            }
+        const LVM2Stripe &stripe = seg.stripes[0];
+        if (stripe.pv_name != _member_pv->name ||
+            stripe.start_extent > _member_pv->pe_count ||
+            seg.extent_count > _member_pv->pe_count - stripe.start_extent ||
+            stripe.start_extent + seg.extent_count >
+                (max_bytes - pe_start_bytes()) / extent_bytes()) {
+            return false;
         }
     }
     return true;
+}
+
+ssize_t
+LVM2Pool::read_volume(
+    const LVM2LogicalVolume &lv, uint64_t offset, char *buf, size_t len) const
+{
+    const uint64_t extent_bytes = this->extent_bytes();
+    const uint64_t size = volume_bytes(lv);
+    if (offset >= size) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_IMG_READ_OFF);
+        return -1;
+    }
+    if (len > size - offset) {
+        len = static_cast<size_t>(size - offset);
+    }
+
+    // The segments are in order and contiguous from extent 0 (openable).
+    auto seg = std::upper_bound(lv.segments.begin(), lv.segments.end(),
+        offset / extent_bytes, [](uint64_t extent, const LVM2Segment &s) {
+            return extent < s.start_extent;
+        });
+    --seg;
+
+    const uint64_t pe_start_bytes = this->pe_start_bytes();
+    size_t done = 0;
+    while (done < len) {
+        const uint64_t pos = offset + done;
+        while (pos >= (seg->start_extent + seg->extent_count) * extent_bytes) {
+            ++seg;
+        }
+        const uint64_t in_seg = pos - seg->start_extent * extent_bytes;
+        const uint64_t seg_left = seg->extent_count * extent_bytes - in_seg;
+        const size_t chunk =
+            static_cast<size_t>(std::min<uint64_t>(len - done, seg_left));
+        const uint64_t pv_pos = pe_start_bytes +
+            seg->stripes[0].start_extent * extent_bytes + in_seg;
+        const ssize_t n = tsk_img_read(
+            _img, _offset + static_cast<TSK_OFF_T>(pv_pos), buf + done, chunk);
+        if (n < 0) {
+            return done > 0 ? static_cast<ssize_t>(done) : -1;
+        }
+        done += static_cast<size_t>(n);
+        if (static_cast<size_t>(n) < chunk) {
+            break;
+        }
+    }
+    return static_cast<ssize_t>(done);
 }
 
 ssize_t
@@ -219,9 +275,55 @@ catch (const std::exception &e) {
     return 1;
 }
 
+namespace {
+
+// The pool image of a logical volume: an IMG_POOL_INFO whose impl is the
+// volume's LVM2LogicalVolume in the pool's metadata.
+
+const LVM2Pool &
+pool_of(const IMG_POOL_INFO *img)
+{
+    return *static_cast<const TSKPoolCompat<LVM2Pool> *>(img->pool_info->impl);
+}
+
+ssize_t
+lvm2_img_read(TSK_IMG_INFO *img_info, TSK_OFF_T offset, char *buf, size_t len)
+{
+    const auto *img = reinterpret_cast<const IMG_POOL_INFO *>(img_info);
+    // Byte 0 of the volume is at the pool's offset.
+    const uint64_t start = img->pool_info->img_offset;
+    if (offset < 0 || static_cast<uint64_t>(offset) < start) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_IMG_READ_OFF);
+        return -1;
+    }
+    return pool_of(img).read_volume(
+        *static_cast<const LVM2LogicalVolume *>(img->impl),
+        static_cast<uint64_t>(offset) - start, buf, len);
+}
+
+void
+lvm2_img_close(TSK_IMG_INFO *img_info)
+{
+    // tsk_img_close has released the cache lock.
+    tsk_img_free(img_info);
+}
+
+void
+lvm2_img_imgstat(TSK_IMG_INFO *img_info, FILE *hFile)
+{
+    tsk_fprintf(hFile, "IMAGE FILE INFORMATION\n");
+    tsk_fprintf(hFile, "--------------------------------------------\n");
+    tsk_fprintf(hFile, "Image Type:\t\tLVM logical volume\n");
+    tsk_fprintf(
+        hFile, "\nSize of data in bytes:\t%" PRIdOFF "\n", img_info->size);
+}
+
+} // namespace
+
 TSK_IMG_INFO *
 LVM2PoolCompat::getImageInfo(
-    const TSK_POOL_INFO *, TSK_DADDR_T pvol_block) noexcept
+    const TSK_POOL_INFO *pool_info, TSK_DADDR_T pvol_block) noexcept
 {
     tsk_error_reset();
     // pvol_block is the logical volume's index + 1.
@@ -229,7 +331,34 @@ LVM2PoolCompat::getImageInfo(
         tsk_error_set_errno(TSK_ERR_POOL_ARG);
         return nullptr;
     }
-    // No volume is readable yet.
-    tsk_error_set_errno(TSK_ERR_POOL_GENPOOL);
-    return nullptr;
+    const LVM2LogicalVolume &lv = volume_group().lvs[pvol_block - 1];
+    if (!openable(lv)) {
+        tsk_error_set_errno(TSK_ERR_POOL_GENPOOL);
+        return nullptr;
+    }
+
+    auto *img =
+        static_cast<IMG_POOL_INFO *>(tsk_img_malloc(sizeof(IMG_POOL_INFO)));
+    if (img == nullptr) {
+        return nullptr;
+    }
+    img->pool_info = pool_info;
+    img->pvol_block = pvol_block;
+    img->impl = const_cast<LVM2LogicalVolume *>(&lv);
+
+    TSK_IMG_INFO *info = &img->img_info;
+    info->itype = TSK_IMG_TYPE_POOL;
+    info->read = lvm2_img_read;
+    info->close = lvm2_img_close;
+    info->imgstat = lvm2_img_imgstat;
+    // openable() made sure this fits.
+    info->size =
+        static_cast<TSK_OFF_T>(pool_info->img_offset + volume_bytes(lv));
+    info->num_img = _img->num_img;
+    info->sector_size = _img->sector_size;
+    info->page_size = _img->page_size;
+    info->spare_size = _img->spare_size;
+    info->images = _img->images;
+    tsk_init_lock(&info->cache_lock);
+    return info;
 }

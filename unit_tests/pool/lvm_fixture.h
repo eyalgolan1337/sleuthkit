@@ -63,6 +63,10 @@ bool read_fixture_record(
 bool read_fixture_record(
     const std::string &path, FixtureRecord &rec, std::string &error);
 
+// True if the record's segments of the volume name a physical volume other
+// than `pv` ("0+8:pv0@8,8+8:pv1@0": each area is <pv>@<extent>).
+bool uses_another_pv(const FixtureLv &lv, const std::string &pv);
+
 // The names of the committed LVM Fixture images.
 const std::vector<std::string> &lvm_fixture_names();
 
