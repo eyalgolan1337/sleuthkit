@@ -528,6 +528,55 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
             vol_info = vol_info->next;
         }
     }
+    else if (pool->ctype == TSK_POOL_TYPE_LVM) {
+        /* LVM (the fork's, #68): each visible volume that the subclass
+         * lets through is opened as a pool image, in which the volume starts
+         * at the pool's offset, and its file system is autodetected there.
+         * A volume that cannot be opened, or holds no file system, is
+         * registered and the walk goes on. */
+        for (const TSK_POOL_VOLUME_INFO *vol_info = pool->vol_list;
+            vol_info != NULL; vol_info = vol_info->next) {
+            if (vol_info->flags & TSK_POOL_VOLUME_FLAG_HIDDEN) {
+                continue;
+            }
+
+            TSK_FILTER_ENUM filterRetval = filterPoolVol(vol_info);
+            if ((filterRetval == TSK_FILTER_STOP) || (m_stopAllProcessing)) {
+                tsk_pool_close(pool);
+                return TSK_STOP;
+            }
+            if (filterRetval == TSK_FILTER_SKIP) {
+                continue;
+            }
+
+            tsk_error_reset();
+            TSK_IMG_INFO *pool_img = pool->get_img_info(pool, vol_info->block);
+            if (pool_img == NULL) {
+                tsk_error_set_errstr2("Block: %" PRIuDADDR, vol_info->block);
+                registerError();
+                continue;
+            }
+
+            TSK_FS_INFO *fs_info =
+                tsk_fs_open_img_decrypt(pool_img, pool->img_offset,
+                    TSK_FS_TYPE_DETECT, m_fileSystemPassword.c_str());
+            if (fs_info == NULL) {
+                tsk_error_set_errstr2("Block: %" PRIuDADDR, vol_info->block);
+                registerError();
+                tsk_img_close(pool_img);
+                continue;
+            }
+
+            TSK_RETVAL_ENUM retval =
+                findFilesInFsInt(fs_info, fs_info->root_inum);
+            tsk_fs_close(fs_info);
+            tsk_img_close(pool_img);
+            if ((retval == TSK_STOP) || (m_stopAllProcessing)) {
+                tsk_pool_close(pool);
+                return TSK_STOP;
+            }
+        }
+    }
     else {
         tsk_error_reset();
         tsk_error_set_errno(TSK_ERR_POOL_UNSUPTYPE);

@@ -67,6 +67,13 @@ vm_fs_device() {
 # vm_lv_name <partition>: the logical volume's name in the volume group.
 vm_lv_name() { echo "${1#"$LVM_VG"-}"; }
 
+# The TskAuto walk checks (#68): on each LVM volume, in the Strict check's
+# frozen window, the harness walks the whole LVM disk with TskAuto
+# (tsk-harness --auto) and writes the file system it finds in the volume's
+# pool volume; compared with the same Ground truth. Check names auto-guest
+# and auto-host (also in the Known failure list).
+vm_auto_checks() { vm_is_lvm "$1"; }
+
 # vm_tool_checks <partition>: true if the partition gets the CLI tool checks:
 # every Strict check partition, but an LVM volume only on one member.
 vm_tool_checks() {
@@ -129,6 +136,7 @@ vm_comparisons() {
         read -r part _ <<<"$entry"
         for side in guest host; do
             pairs+=("strict-$side:$part")
+            vm_auto_checks "$part" && pairs+=("auto-$side:$part")
             vm_tool_checks "$part" || continue
             for tool in "${TOOL_CHECKS[@]}"; do
                 pairs+=("$tool-$side:$part")

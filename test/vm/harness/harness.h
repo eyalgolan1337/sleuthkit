@@ -30,6 +30,11 @@ struct HarnessOptions {
     // The pool volume to read, numbered as the fstools' -B: pool volume
     // index + 1. 0: no pool, the file system is at the place above.
     uint64_t pool_volume = 0;
+    // Walk the whole image with TskAuto instead (#68), as a TskAuto
+    // subclass that lets every volume, pool and pool volume through, and
+    // record the file system it finds in pool volume `pool_volume` (needed;
+    // no partitions or offsets).
+    bool auto_walk = false;
 };
 
 // Exit status of tsk-harness.
@@ -52,10 +57,11 @@ Entry entry_from_meta(const std::string &path, const TSK_FS_META &meta);
 
 // Opens the image read-only, finds the file system (in the given partition,
 // at the given offset, or at offset 0; or in the given volume of the pool
-// whose members are there), walks every allocated entry from the root and
-// hashes every regular file. Writes the Manifest to `out`, or an !error
-// Manifest if the image, volume system, partition, pool, pool volume or file
-// system cannot be opened. Problems go to `err`. Returns a HarnessExit.
+// whose members are there; or, for auto_walk, the one TskAuto finds in that
+// pool volume), walks every allocated entry from the root and hashes every
+// regular file. Writes the Manifest to `out`, or an !error Manifest if the
+// image, volume system, partition, pool, pool volume or file system cannot
+// be opened. Problems go to `err`. Returns a HarnessExit.
 int run_harness(
     const HarnessOptions &opts, std::ostream &out, std::ostream &err);
 

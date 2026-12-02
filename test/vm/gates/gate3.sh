@@ -147,6 +147,41 @@ gate3_strict_host() {
     [[ -n $ok ]]
 }
 
+# TskAuto walk check of one side of an LVM volume's Strict check (#68): the
+# harness's TskAuto walk of the whole LVM disk (tsk-harness --auto; the
+# Guest side on /dev/sdb, the Host side on the LVM disk's .vmdk in a one-off
+# container), for the volume's pool volume, run in the same frozen window
+# and compared with the same Ground truth. Check name in the Known failure
+# list: auto-<side>. TskAuto's errors for the volumes it cannot walk are in
+# the log.
+gate3_auto() {
+    local side=$1 part=$2 mnt=$3 gt=$RUN_DIR/vm/strict-guest/$2/ground-truth.manifest
+    local dir=$RUN_DIR/vm/strict-$1/$2/auto name rc secs
+    if [[ ! -f $dir/steps.tsv ]]; then
+        item_fail "$mnt ($part) was not walked with TskAuto on the $side side: the Strict check sequence stopped before it (see the Strict check, Guest side)"
+        return 1
+    fi
+    if [[ $side == host ]]; then
+        vm_host_run "$dir" "$mnt ($part), TskAuto walk" || return 1
+    else
+        if ! IFS=$'\t' read -r name rc secs < <(grep "^run"$'\t' "$dir/steps.tsv"); then
+            item_fail "$mnt ($part): the TskAuto walk did not run in the guest (see the Strict check, Guest side)"
+            return 1
+        fi
+        echo "== run (exit status $rc, ${secs}s)"
+        cat "$dir/run.log"
+        if ((rc != 0 && rc != 1)); then
+            item_fail "$mnt ($part): the TskAuto walk failed (exit $rc): $(tail -n1 "$dir/run.log")"
+            return 1
+        fi
+    fi
+    if [[ ! -s $gt || ! -s $dir/$side.manifest ]]; then
+        item_fail "$mnt ($part): no Manifest to compare (Ground truth or the TskAuto walk is missing)"
+        return 1
+    fi
+    gate3_compare "$gt" "$dir/$side.manifest" "auto-$side" "$part" "$dir/compare.txt"
+}
+
 # CLI tool check of one tool on one side of a partition's Strict check
 # (test/vm/README.md, "Gate 3: CLI tool checks"): the tool's output, run in
 # the same frozen window as the harness, compared with Ground truth by
@@ -330,6 +365,11 @@ gate_3() {
             gate3_strict_guest "$part" "$mnt"
         run_check "strict-host-$part" "Strict check, Host side: $mnt ($part), .vmdk" \
             gate3_strict_host "$part" "$mnt"
+        vm_auto_checks "$part" || continue
+        run_check "auto-guest-$part" "TskAuto walk, Guest side: $mnt ($part), whole /dev/$LVM_DISK" \
+            gate3_auto guest "$part" "$mnt"
+        run_check "auto-host-$part" "TskAuto walk, Host side: $mnt ($part), whole LVM disk .vmdk" \
+            gate3_auto host "$part" "$mnt"
     done
     local tool side
     for entry in "${STRICT_PARTITIONS[@]}"; do
