@@ -99,6 +99,20 @@ class PoolWalker : public TskAuto {
         m_stop_everything = everything;
     }
 
+    // handleError asks every walk to stop (setStopProcessing).
+    void stop_on_error()
+    {
+        m_stop_on_error = true;
+    }
+
+    uint8_t handleError() override
+    {
+        if (m_stop_on_error) {
+            setStopProcessing();
+        }
+        return 0;
+    }
+
     TSK_RETVAL_ENUM
     processFile(TSK_FS_FILE *file, const char *path) override
     {
@@ -158,6 +172,7 @@ class PoolWalker : public TskAuto {
     TSK_FILTER_ENUM m_vol_answer = TSK_FILTER_CONT;
     bool m_stop_at_file = false;
     bool m_stop_everything = false;
+    bool m_stop_on_error = false;
 };
 
 // Opens the image for the walker.
@@ -226,6 +241,8 @@ class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(stop_at_a_volume);
     CPPUNIT_TEST(stop_in_process_file);
     CPPUNIT_TEST(stop_processing_in_process_file);
+    CPPUNIT_TEST(stop_processing_on_an_error);
+    CPPUNIT_TEST(stop_processing_on_a_volume_without_a_file_system);
     CPPUNIT_TEST(apfs_container_walked_as_before);
     CPPUNIT_TEST(harness_auto_walk_matches_each_manifest);
     CPPUNIT_TEST(harness_auto_walk_of_a_volume_it_cannot_open);
@@ -450,6 +467,46 @@ class AutoPoolTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
         CPPUNIT_ASSERT_EQUAL(1u, walker.files);
         CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // handleError calls setStopProcessing: on hidden, data is walked, the
+    // thin pool cannot be opened and its error stops the walk there; the
+    // thin volume is not filtered, and findFilesInPool returns TSK_STOP.
+    void stop_processing_on_an_error()
+    {
+        PoolWalker walker;
+        walker.stop_on_error();
+        const ImgPtr img = open_image("lvm/hidden.img");
+        attach(walker, img, "hidden");
+
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(TSK_STOP), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<size_t>(1), walker.getErrorList().size());
+    }
+
+    // The same when the error is a volume without a file system (the
+    // changed copy of stale): its error stops the walk before the second.
+    void stop_processing_on_a_volume_without_a_file_system()
+    {
+        std::string content =
+            pooltest::read_file(pooltest::data_path("lvm/stale.img"));
+        content.replace(1024 * 1024, 64 * 1024, 64 * 1024, '\0');
+        const pooltest::ChangedImage changed("nofs-stop-stale.img", content);
+
+        PoolWalker walker;
+        walker.stop_on_error();
+        const ImgPtr img = open_path(changed.path());
+        attach(walker, img, "nofs-stop-stale");
+
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(TSK_STOP), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0}));
+        CPPUNIT_ASSERT(walker.file_systems.empty());
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<size_t>(1), walker.getErrorList().size());
     }
 
     // The APFS container (one empty volume) is walked as before: its volume

@@ -472,7 +472,7 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
         return TSK_STOP;
     }
 
-    /* Only APFS pools are currently supported */
+    /* APFS and (the fork's, #68) LVM pools are supported */
     if (pool->ctype == TSK_POOL_TYPE_APFS) {
 
         TSK_POOL_VOLUME_INFO *vol_info = pool->vol_list;
@@ -554,6 +554,10 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
             if (pool_img == NULL) {
                 tsk_error_set_errstr2("Block: %" PRIuDADDR, vol_info->block);
                 registerError();
+                if (m_stopAllProcessing) {
+                    tsk_pool_close(pool);
+                    return TSK_STOP;
+                }
                 continue;
             }
 
@@ -564,6 +568,10 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
                 tsk_error_set_errstr2("Block: %" PRIuDADDR, vol_info->block);
                 registerError();
                 tsk_img_close(pool_img);
+                if (m_stopAllProcessing) {
+                    tsk_pool_close(pool);
+                    return TSK_STOP;
+                }
                 continue;
             }
 
