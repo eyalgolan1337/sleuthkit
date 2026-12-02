@@ -51,6 +51,21 @@ class LVM2Pool : public TSKPool {
   protected:
     bool load_volume_group(const LVM2Label &label);
 
+    /// Size of an extent, and of an openable volume, in bytes.
+    uint64_t extent_bytes() const noexcept
+    {
+        return _vg.extent_size * LVM2_SECTOR_SIZE;
+    }
+    uint64_t volume_bytes(const LVM2LogicalVolume &lv) const noexcept
+    {
+        return lv.extent_count * extent_bytes();
+    }
+    /// Where the member's first extent starts on it, in bytes.
+    uint64_t pe_start_bytes() const noexcept
+    {
+        return _member_pv->pe_start * LVM2_SECTOR_SIZE;
+    }
+
     TSK_IMG_INFO *_img;
     /// Start of the physical volume within the image
     TSK_OFF_T _offset;

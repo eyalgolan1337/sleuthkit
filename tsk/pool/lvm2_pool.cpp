@@ -125,14 +125,13 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
         _member_pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
         return false;
     }
-    const uint64_t extent_bytes = _vg.extent_size * LVM2_SECTOR_SIZE;
     // Every byte of the volume and of the physical volume's extents it uses
     // must have an offset (TSK_OFF_T) in the pool image and in the image.
     const uint64_t max_bytes = static_cast<uint64_t>(INT64_MAX - _offset);
-    if (lv.extent_count > max_bytes / extent_bytes) {
+    if (lv.extent_count > max_bytes / extent_bytes() ||
+        pe_start_bytes() > max_bytes) {
         return false;
     }
-    const uint64_t pe_start_bytes = _member_pv->pe_start * LVM2_SECTOR_SIZE;
     uint64_t next_extent = 0;
     for (const LVM2Segment &seg : lv.segments) {
         if ((seg.type != "striped" && seg.type != "linear") ||
@@ -144,9 +143,8 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
         if (stripe.pv_name != _member_pv->name ||
             stripe.start_extent > _member_pv->pe_count ||
             seg.extent_count > _member_pv->pe_count - stripe.start_extent ||
-            pe_start_bytes > max_bytes ||
             stripe.start_extent + seg.extent_count >
-                (max_bytes - pe_start_bytes) / extent_bytes) {
+                (max_bytes - pe_start_bytes()) / extent_bytes()) {
             return false;
         }
     }
@@ -157,8 +155,8 @@ ssize_t
 LVM2Pool::read_volume(
     const LVM2LogicalVolume &lv, uint64_t offset, char *buf, size_t len) const
 {
-    const uint64_t extent_bytes = _vg.extent_size * LVM2_SECTOR_SIZE;
-    const uint64_t size = lv.extent_count * extent_bytes;
+    const uint64_t extent_bytes = this->extent_bytes();
+    const uint64_t size = volume_bytes(lv);
     if (offset >= size) {
         tsk_error_reset();
         tsk_error_set_errno(TSK_ERR_IMG_READ_OFF);
@@ -175,7 +173,7 @@ LVM2Pool::read_volume(
         });
     --seg;
 
-    const uint64_t pe_start_bytes = _member_pv->pe_start * LVM2_SECTOR_SIZE;
+    const uint64_t pe_start_bytes = this->pe_start_bytes();
     size_t done = 0;
     while (done < len) {
         const uint64_t pos = offset + done;
@@ -354,9 +352,8 @@ LVM2PoolCompat::getImageInfo(
     info->close = lvm2_img_close;
     info->imgstat = lvm2_img_imgstat;
     // openable() made sure this fits.
-    info->size = pool_info->img_offset +
-        static_cast<TSK_OFF_T>(
-            lv.extent_count * volume_group().extent_size * LVM2_SECTOR_SIZE);
+    info->size =
+        static_cast<TSK_OFF_T>(pool_info->img_offset + volume_bytes(lv));
     info->num_img = _img->num_img;
     info->sector_size = _img->sector_size;
     info->page_size = _img->page_size;

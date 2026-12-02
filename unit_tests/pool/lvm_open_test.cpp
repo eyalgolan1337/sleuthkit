@@ -24,6 +24,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 using pooltest::ChangedImage;
@@ -744,7 +745,8 @@ class LvmOpenTest : public CppUnit::TestFixture {
     }
 
     // Volumes that are listed but flagged: a segment type that is not
-    // linear or striped, or segments that can't be mapped.
+    // linear or striped, segments that can't be mapped, or sizes too large
+    // for an image offset.
     void segments_that_cannot_be_opened()
     {
         const std::string text =
@@ -799,6 +801,61 @@ class LvmOpenTest : public CppUnit::TestFixture {
             }
             CPPUNIT_ASSERT_EQUAL_MESSAGE(c.what, want, flags);
         }
+        // Sizes that parse but whose bytes have no image offset (TSK_OFF_T,
+        // at most 2^63 - 1): the volume is listed and flagged. The fixture
+        // has extent_size 2048, pe_start 2048 and one volume of one segment
+        // of 8 extents on extents 0-7. Each case trips one of the checks.
+        const std::string one_segment =
+            "segment_count = 1\n\nsegment1 {\nstart_extent = 0\n"
+            "extent_count = 8\n";
+        const std::string two_segments =
+            "segment_count = 2\n\nsegment2 {\nstart_extent = 8\n"
+            "extent_count = 8\n\ntype = \"striped\"\nstripe_count = 1\n\n"
+            "stripes = [\n\"pv0\", 0\n]\n}\n\nsegment1 {\nstart_extent = 0\n"
+            "extent_count = 8\n";
+        const struct {
+            const char *what;
+            std::vector<std::pair<std::string, std::string>> changes;
+        } huge[] = {
+            // 2^55 sectors: an extent is 2^64 bytes.
+            {"extent in bytes overflows",
+                {{"extent_size = 2048", "extent_size = 36028797018963968"}}},
+            // 2^55 sectors: the first extent is at byte 2^64.
+            {"pe_start in bytes overflows",
+                {{"pe_start = 2048", "pe_start = 36028797018963968"}}},
+            // 2^54 sectors: the first extent is at byte 2^63.
+            {"pe_start past the largest offset",
+                {{"pe_start = 2048", "pe_start = 18014398509481984"}}},
+            // Extents of 2^59 bytes, the first at byte 2^62: the volume
+            // (2^62 bytes) has offsets, its last extent on the physical
+            // volume doesn't.
+            {"segment end past the largest offset",
+                {{"extent_size = 2048", "extent_size = 1125899906842624"},
+                    {"pe_start = 2048", "pe_start = 9007199254740992"}}},
+            // Extents of 2^59 bytes, two segments of 8 on the same extents:
+            // each segment's extents have offsets, the volume (2^63 bytes)
+            // doesn't.
+            {"volume past the largest offset",
+                {{"extent_size = 2048", "extent_size = 1125899906842624"},
+                    {one_segment, two_segments}}},
+        };
+        for (const auto &c : huge) {
+            std::string changed = text;
+            for (const auto &change : c.changes) {
+                changed = replaced(changed, change.first, change.second);
+            }
+            int flags = -1;
+            CPPUNIT_ASSERT_MESSAGE(
+                c.what, opens_with_text(c.what, changed, &flags));
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                c.what, int(TSK_POOL_VOLUME_FLAG_NOT_OPENABLE), flags);
+        }
+        // The control: the two segments with the fixture's extent size.
+        int flags = -1;
+        CPPUNIT_ASSERT(opens_with_text(
+            "two segments", replaced(text, one_segment, two_segments), &flags));
+        CPPUNIT_ASSERT_EQUAL(0, flags);
+
         // A volume group with no logical volumes: an empty list.
         int volumes = -1;
         CPPUNIT_ASSERT(opens_with_text("no volumes",
