@@ -19,8 +19,10 @@
 # Strict checks, it runs the Best-effort check of /, /boot and one LVM volume
 # for gate 4 (README "Gate 4: Best-effort checks"): Ground truth, the
 # Guest-side run and the Host-side run, with no freeze and no cache flush.
-# After them, the VM cross-check of the LVM Fixture images (README "LVM
-# fixture images"). Then it stops the VM, unless --keep-running is given.
+# After them, the pool volume list check (pstat on the volume group's first
+# physical volume, both sides, README "Gate 3: pool volume list") and the VM
+# cross-check of the LVM Fixture images (README "LVM fixture images"). Then
+# it stops the VM, unless --keep-running is given.
 #
 # The Host-side run uses the harness of the normal devcontainer build
 # (build/vm-tools/tsk-harness; test/vm/host-build.sh builds it) in a one-off
@@ -170,7 +172,7 @@ if [[ -n $was_running ]]; then vmnote "the VM was already running"; else vmnote 
 
 log "copying the static guest build to $GUEST_DIR"
 tar -C "$REPO/build/guest-static" -c bin -C "$HERE/guest" tsk-validate.sh \
-    -C "$HERE/toolcheck" run-tools.sh |
+    -C "$HERE/toolcheck" run-tools.sh run-pstat.sh |
     gssh "$STEP_TIMEOUT" sh -c "rm -rf $GUEST_DIR && mkdir -p $GUEST_DIR && tar -x -C $GUEST_DIR" ||
     fail_collect "could not copy the static guest build to the guest"
 
@@ -516,6 +518,53 @@ for entry in "${STRICT_PARTITIONS[@]}"; do
     read -r part mnt <<<"$entry"
     strict_check "$part" "$mnt"
 done
+
+# --- The pool volume list (gate 3, #66). ---
+# pstat_check: pstat on the volume group's first physical volume against the
+# metadata the guest's LVM tools write (tsk-validate.sh pstat): the Guest
+# side on /dev/sdb, results in pstat/guest/ with Ground truth
+# (vgcfgbackup.txt), the Host side on the LVM disk's .vmdk in a one-off
+# container (host-run.sh --pstat), results in pstat/host/. Gate 3 compares.
+pstat_check() {
+    local dir=$OUT/pstat/guest hdir=$OUT/pstat/host gout=$GUEST_DIR/out/pstat f rc start err=
+    mkdir -p "$dir" "$hdir"
+    : >"$dir/steps.tsv"
+    : >"$hdir/steps.tsv"
+    log "Pool volume list: pstat on partition $LVM_PSTAT_MEMBER of /dev/$LVM_DISK and of the LVM disk's .vmdk"
+    gssh "$STEP_TIMEOUT" sh -c "rm -rf $gout && mkdir -p $gout" || return 0
+    step "$dir" pstat "$LVM_VG" "/dev/$LVM_DISK" "$LVM_PSTAT_MEMBER" "$gout"
+    for f in vgcfgbackup.txt pstat.out pstat.err pstat.status; do
+        fetch "$gout/$f" "$dir/$f" || rm -f "$dir/$f"
+    done
+
+    start=$SECONDS
+    if [[ -n $HOST_ERR ]]; then
+        err=$HOST_ERR
+    elif [[ ! -f $TSK_VM_VMDK_LVM ]]; then
+        err="no .vmdk of the LVM disk at $TSK_VM_VMDK_LVM (rebuild the VM with test/vm/build-vm.sh)"
+    fi
+    if [[ -n $err ]]; then
+        echo "$err" >"$hdir/host-run.log"
+        rc=125
+    else
+        HOST_CONTAINER=tsk-validate-host-pstat-$$
+        timeout --foreground "$STEP_TIMEOUT" docker run --rm --init --name "$HOST_CONTAINER" \
+            --network none --user "$(id -u):$(id -g)" --workdir "$REPO" \
+            --mount "type=bind,source=$REPO,target=$REPO,readonly" \
+            --mount "type=bind,source=$TSK_VM_DIR,target=$TSK_VM_DIR,readonly" \
+            --mount "type=bind,source=$hdir,target=$hdir" \
+            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" --pstat "$hdir" "$LVM_PSTAT_MEMBER" \
+            "$TSK_VM_VMDK_LVM" "$TSK_VM_DIR" "$REPO" >"$hdir/host-run.log" 2>&1
+        rc=$?
+        if ((rc == 124)); then
+            echo "timed out after ${STEP_TIMEOUT}s" >>"$hdir/host-run.log"
+            docker rm -f "$HOST_CONTAINER" >/dev/null 2>&1
+        fi
+        HOST_CONTAINER=
+    fi
+    printf '%s\t%s\t%s\n' host-run "$rc" $((SECONDS - start)) >>"$hdir/steps.tsv"
+}
+pstat_check
 
 # --- The LVM Fixture images in real LVM (gate 3, #65). ---
 # lvm_fixtures_check: copies the Fixture images (.img.xz) and their records

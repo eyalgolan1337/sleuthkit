@@ -20,6 +20,9 @@
 #   tsk-validate.sh run DEV OUT [ARG...]       Guest-side run: the harness on DEV into OUT, with
 #                                              the harness options ARG (an LVM volume:
 #                                              --partition N... --pool-volume N)
+#   tsk-validate.sh pstat VG DEV PART DIR      the pool volume list check (#66): VG's
+#                                              metadata as LVM writes it (DIR/vgcfgbackup.txt)
+#                                              and pstat on partition PART of DEV (DIR/pstat.*)
 #   tsk-validate.sh pool-volume VG LV          the -B number of LV (its position in VG's
 #                                              metadata, from 1), from vgcfgbackup
 #   tsk-validate.sh capture-tools MNT DEV DIR PATH...
@@ -302,6 +305,22 @@ cmd_pool_volume() {
     echo "pool volume: $vg/$lv is volume $n"
 }
 
+# The pool volume list check (#66; test/vm/README.md, "Gate 3: pool volume
+# list"): Ground truth is the volume group's metadata as LVM itself writes
+# it (vgcfgbackup); the Guest side is pstat on the physical volume, partition
+# PART of DEV (run-pstat.sh). The metadata doesn't change during a run, so
+# nothing is frozen; DEV's buffer cache is flushed first (#9).
+cmd_pstat() {
+    local vg=$1 dev=$2 part=$3 dir=$4
+    mkdir -p "$dir" || die "cannot create $dir"
+    vgcfgbackup -q -f "$dir/vgcfgbackup.txt" "$vg" >/dev/null || die "vgcfgbackup $vg failed"
+    echo "== vgcfgbackup $vg"
+    cat "$dir/vgcfgbackup.txt"
+    blockdev --flushbufs "$dev" || die "blockdev --flushbufs $dev failed"
+    echo "== run-pstat.sh $dev"
+    PATH=$BIN:$PATH "$HERE/run-pstat.sh" "$dev" "$dir" "$part"
+}
+
 # Ground truth of the CLI tool checks (test/vm/README.md, "Gate 3: CLI tool
 # checks"), in the frozen window: the guest's own file-system summary for
 # fsstat (DIR/fs-summary.txt) and the stat records of the istat spot-check
@@ -555,6 +574,7 @@ capture-fs) cmd_capture_fs "$@" ;;
 flush) cmd_flush "$@" ;;
 run) cmd_run "$@" ;;
 pool-volume) cmd_pool_volume "$@" ;;
+pstat) cmd_pstat "$@" ;;
 lvm-fixture) cmd_lvm_fixture "$@" ;;
 capture-tools) cmd_capture_tools "$@" ;;
 capture-walks) cmd_capture_walks "$@" ;;

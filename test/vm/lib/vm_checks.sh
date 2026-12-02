@@ -50,6 +50,11 @@ declare -gA LVM_MEMBERS=(
     [tskvg-striped]=1,2
 )
 
+# The pool volume list check (#66): pstat on this physical volume, a
+# partition of sdb, against the volume group's metadata as the guest's LVM
+# tools write it.
+LVM_PSTAT_MEMBER=1
+
 # vm_is_lvm <partition>: true for an LVM volume.
 vm_is_lvm() { [[ -n ${LVM_MEMBERS[$1]:-} ]]; }
 
@@ -104,8 +109,8 @@ corpus_churn_files() {
 KNOWN_FAILURES=test/vm/known-failures.txt
 
 # The static guest build's binaries (test/vm/guest-build.sh), in build/guest-static/bin.
-GUEST_TOOLS=(fls icat fsstat istat ils ifind blkls mmls tsk-harness capture-ground-truth
-    tsk-corpus check-tool)
+GUEST_TOOLS=(fls icat fsstat istat ils ifind blkls mmls pstat tsk-harness
+    capture-ground-truth tsk-corpus check-tool)
 
 # The CLI tool checks of each Strict check (gate 3): one check per tool and
 # side, named <tool>-guest and <tool>-host (also in the Known failure list).

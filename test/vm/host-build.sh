@@ -48,9 +48,10 @@ fi
 # The CLI tool checks' tools, built before the harness: if they fail, there
 # is no harness, and the Host-side run reports that instead of running old
 # tools.
-echo "== fls, icat, fsstat, istat, ils, ifind, blkls and mmls"
+echo "== fls, icat, fsstat, istat, ils, ifind, blkls, mmls and pstat"
 make -j"$(nproc)" -C tools/fstools fls icat fsstat istat ils ifind blkls
 make -j"$(nproc)" -C tools/vstools mmls
+make -j"$(nproc)" -C tools/pooltools pstat
 echo "== harness"
 make -j"$(nproc)" -f test/vm/manifest/manifest.mk "$HARNESS"
 ls -l "$HARNESS"

@@ -209,13 +209,19 @@ class Image:
 
 
 class Fixture:
-    def __init__(self, name, vg, pvs, lvs, images, note):
+    def __init__(self, name, vg, pvs, lvs, images, note, mda='plain'):
         self.name = name
         self.vg = vg
         self.pvs = pvs
         self.lvs = lvs
         self.images = images
         self.note = note
+        # How the metadata area holds the text (mda_area): 'plain', one
+        # copy right after the header; 'wrap', the text starts in the last
+        # sector of the area and goes on after the header; 'stale', an
+        # older copy (seqno 1, the first volume only) comes first and the
+        # current one (seqno 2) after it.
+        self.mda = mda
 
     def pv(self, name):
         return next(p for p in self.pvs if p.name == name)
@@ -291,6 +297,21 @@ def fixtures():
                  Image('nomda-pv1.img', PE_START + 8 * EXTENT)],
                 'a member without a metadata area (pvcreate --metadatacopies 0) next to '
                 'one with'),
+        Fixture('wrapped', 'tsk_wrapped',
+                [PV('pv0', 'wrapped.img', 8)],
+                [LV('data', [Seg(0, 8, [('pv0', 0)])], Ext4())],
+                [Image('wrapped.img', PE_START + 8 * EXTENT)],
+                'the metadata text wraps around the end of the metadata area: its first '
+                '512 bytes are the last sector of the area, the rest follows the header',
+                mda='wrap'),
+        Fixture('stale', 'tsk_stale',
+                [PV('pv0', 'stale.img', 16)],
+                [LV('first', [Seg(0, 8, [('pv0', 0)])], Ext4()),
+                 LV('second', [Seg(0, 8, [('pv0', 8)])], Ext4())],
+                [Image('stale.img', PE_START + 16 * EXTENT)],
+                'an older copy of the metadata (seqno 1, only the volume first) is left in '
+                'the metadata area before the current one (seqno 2)',
+                mda='stale'),
     ]
 
 
@@ -300,16 +321,18 @@ FIXTURE_BY_NAME = {f.name: f for f in FIXTURES}
 
 # --- LVM on-disk structures ----------------------------------------------
 
-def metadata_text(fx):
+def metadata_text(fx, seqno=1, lvs=None):
     """The volume group's text metadata as lvm2 writes it on disk
     (text_vg_export_raw: no indentation, no comments but those inside a
     format string, the VG section first and the header fields after it;
     checked against what AlmaLinux 9.9's lvm2 2.03.33 wrote on the
-    Validation VM)."""
+    Validation VM). `lvs`: the logical volumes, if not all of fx's (the
+    older copy of the fixture 'stale')."""
+    lvs = fx.lvs if lvs is None else lvs
     o = []
     o.append('%s {' % fx.vg)
     o.append('id = "%s"' % dashed(lvm_id(fx.name, 'vg')))
-    o.append('seqno = 1')
+    o.append('seqno = %d' % seqno)
     o.append('format = "lvm2"')
     o.append('status = ["RESIZEABLE", "READ", "WRITE"]')
     o.append('flags = []')
@@ -335,7 +358,7 @@ def metadata_text(fx):
     o.append('}')
     o.append('')
     o.append('logical_volumes {')
-    for lv in fx.lvs:
+    for lv in lvs:
         o.append('')
         o.append('%s {' % lv.name)
         o.append('id = "%s"' % dashed(lvm_id(fx.name, 'lv', lv.name)))
@@ -404,14 +427,41 @@ def label_sector(fx, pv):
     return bytes(sector)
 
 
-def mda_header(text):
-    """The metadata area header for text (which ends in its NUL)."""
+def mda_header(text, offset=MDA_TEXT_OFFSET):
+    """The metadata area header for text (which ends in its NUL) at
+    `offset` in the area."""
     h = bytearray(SECTOR)
     h[4:20] = FMTT_MAGIC
     struct.pack_into('<IQQ', h, 20, 1, MDA_START, MDA_SIZE)
-    struct.pack_into('<QQII', h, 40, MDA_TEXT_OFFSET, len(text), lvm_crc(text), 0)
+    struct.pack_into('<QQII', h, 40, offset, len(text), lvm_crc(text), 0)
     struct.pack_into('<I', h, 0, lvm_crc(bytes(h[4:])))
     return bytes(h)
+
+
+def mda_area(fx):
+    """The metadata area of fx's physical volumes: its header, and the
+    pieces written after it as (offset in the area, bytes). lvm2 writes a
+    new copy of the text at the next 512-byte boundary after the current
+    one, and goes on after the header when it reaches the end of the area
+    (lib/format_text/format-text.c, _vg_write_raw); the header's one raw
+    location names the current copy."""
+    seqno = 2 if fx.mda == 'stale' else 1
+    text = metadata_text(fx, seqno) + b'\0'
+    if fx.mda == 'wrap':
+        offset = MDA_SIZE - SECTOR
+        pieces = [(offset, text[:SECTOR]), (MDA_TEXT_OFFSET, text[SECTOR:])]
+        if len(text) <= SECTOR:
+            raise Fail('%s: the metadata is too short to wrap' % fx.name)
+    elif fx.mda == 'stale':
+        old = metadata_text(fx, 1, fx.lvs[:1]) + b'\0'
+        offset = MDA_TEXT_OFFSET + -(-len(old) // SECTOR) * SECTOR
+        pieces = [(MDA_TEXT_OFFSET, old), (offset, text)]
+    else:
+        offset = MDA_TEXT_OFFSET
+        pieces = [(offset, text)]
+    if any(off + len(data) > MDA_SIZE for off, data in pieces):
+        raise Fail('%s: metadata too large' % fx.name)
+    return mda_header(text, offset), pieces
 
 
 def extent_map(fx, lv, shift=0):
@@ -679,9 +729,7 @@ def build_fixture(fx, outdir, tmpdir, breaks=None):
                       % (uuid_of(fx.name, img.name, 'disk'), start // SECTOR, size // SECTOR,
                          uuid_of(fx.name, img.name, 'part')))
             run(['sfdisk', '--no-reread', '--no-tell-kernel', '-q', path], 'sfdisk', input=script.encode())
-    text = metadata_text(fx) + b'\0'
-    if len(text) > MDA_SIZE - MDA_TEXT_OFFSET:
-        raise Fail('%s: metadata too large' % fx.name)
+    header, pieces = mda_area(fx)
     for pv in fx.pvs:
         path = os.path.join(outdir, pv.image)
         with open(path, 'r+b') as f:
@@ -689,9 +737,10 @@ def build_fixture(fx, outdir, tmpdir, breaks=None):
             f.write(label_sector(fx, pv))
             if pv.mda:
                 f.seek(pv.offset + MDA_START)
-                f.write(mda_header(text))
-                f.seek(pv.offset + MDA_START + MDA_TEXT_OFFSET)
-                f.write(text)
+                f.write(header)
+                for off, data in pieces:
+                    f.seek(pv.offset + MDA_START + off)
+                    f.write(data)
     rec = [RECORD_HEADER,
            '# LVM Fixture image %s: %s.' % (fx.name, fx.note),
            '# Written by %s; rebuild it rather than editing. Format: test/vm/README.md,' % SELF,

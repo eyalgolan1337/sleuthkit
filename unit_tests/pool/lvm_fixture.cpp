@@ -168,7 +168,8 @@ const std::vector<std::string> &
 lvm_fixture_names()
 {
     static const std::vector<std::string> names = {"single", "segments",
-        "spanning", "striped", "hidden", "partition", "nomda"};
+        "spanning", "striped", "hidden", "partition", "nomda", "wrapped",
+        "stale"};
     return names;
 }
 

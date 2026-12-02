@@ -76,7 +76,7 @@ findFilesInVs(start, vtype)
 
 findFilesInPool(start, ptype)
   filterPool(pool)                         SKIP -> return TSK_OK, STOP -> return TSK_STOP
-                                           (either way the pool is leaked)
+                                           (the pool is closed first)
   APFS: for each pool volume:
       filterPoolVol(vol)                   SKIP -> next volume, STOP -> return TSK_STOP
       open the volume as an image, apfs_open(), then walk as a file system
@@ -110,7 +110,7 @@ All filters are virtual and return `TSK_FILTER_ENUM`: `TSK_FILTER_CONT` (process
 
 Rules that are not obvious from the header:
 
-- Pools are skipped by default. To traverse APFS you must override both `filterPool` and `filterPoolVol` to return `TSK_FILTER_CONT`. `TskIsImageSupported` in `tsk/auto/is_image_supported.cpp` does exactly this. LVM cannot be traversed by `TskAuto` in 4.15.0: `tsk_pool_open_img_sing` can open an LVM pool when built with `HAVE_LIBVSLVM`, but `findFilesInPool` has no LVM branch and registers `TSK_ERR_POOL_UNSUPTYPE` (see "Known defects and traps").
+- Pools are skipped by default. To traverse APFS you must override both `filterPool` and `filterPoolVol` to return `TSK_FILTER_CONT`. `TskIsImageSupported` in `tsk/auto/is_image_supported.cpp` does exactly this. LVM cannot be traversed by `TskAuto` yet (#68): `tsk_pool_open_img_sing` opens an LVM pool in every build since #66 (the native LVM pool, `vs-and-pool.md`), so `hasPool` is true for a partition that holds an LVM physical volume, but `findFilesInPool` has no LVM branch: it closes the pool, registers `TSK_ERR_POOL_UNSUPTYPE` and returns `TSK_ERR`.
 - A filter returning STOP ends the enclosing walk but does not set the global stop flag. To stop everything, also call `setStopProcessing()`.
 - `filterFs` returning SKIP is the way to learn that a file system exists without walking its files.
 
@@ -404,8 +404,8 @@ All items were confirmed by reading the cited source and re-checked against 4.15
 
 1. **`TskAuto::findFilesInPool` returns `TSK_RETVAL_ENUM` values in a `uint8_t`** (`auto.cpp`, around line 446). It returns `TSK_OK` (0), `TSK_ERR` (1) or `TSK_STOP` (3), while its comment promises 1/0. A caller that treats non-zero as an error misreads a stop as an error. Compare with `TSK_STOP` explicitly, as `TskAuto::vsWalkCb` does.
 2. **`TskAuto::findFilesInFs(TSK_OFF_T, TSK_FS_TYPE_ENUM, TSK_INUM_T)` mishandles external file systems** (`auto.cpp`, around line 650). When a file system from `setExternalFileSystemList` matches the offset, it walks from the root inode instead of `a_inum`, and returns a `TSK_RETVAL_ENUM` value (so `TSK_STOP` comes back as 3) instead of 0/1.
-3. **`findFilesInPool` reads freed memory for any pool type other than APFS** (`auto.cpp`, the final `else` branch). It calls `tsk_pool_close(pool)` and then formats `pool->ctype` into the `TSK_ERR_POOL_UNSUPTYPE` message. An LVM pool (openable when built with `HAVE_LIBVSLVM`) reaches this branch whenever `filterPool` returns CONT, as in `TskIsImageSupported`.
-4. **`findFilesInPool` leaks the pool when `filterPool` returns SKIP or STOP** (`auto.cpp`). The early returns neither close the pool nor store it in `m_poolInfos`. With the default `filterPool` (SKIP), every pool found in the image is leaked.
+3. **`findFilesInPool` handles only APFS** (`auto.cpp`, the final `else` branch). For any other pool type, when `filterPool` returns CONT (as in `TskIsImageSupported`), it registers `TSK_ERR_POOL_UNSUPTYPE` with the pool type as the message, closes the pool and returns `TSK_ERR`. Since #66 LVM pools open in every build (the native LVM pool), so an LVM physical volume reaches this branch; #68 adds the LVM walk. Upstream 4.15.0 closes the pool before it formats `pool->ctype`, a read of freed memory; the fork closes it after (#66).
+4. **`findFilesInPool` closes the pool when `filterPool` returns SKIP or STOP** (`auto.cpp`). This is a fork fix (#66): upstream 4.15.0 returns without closing the pool or storing it in `m_poolInfos`, so with the default `filterPool` (SKIP) it leaks every pool found in the image. Do not keep the `TSK_POOL_INFO *` that `filterPool` receives. `unit_tests/pool/auto_pool_test.cpp` covers items 3 and 4.
 5. **`findFilesInVs` leaks the volume system when `filterVs` returns SKIP or STOP, or when the stop flag is already set** (`auto.cpp`, the early `return` after `filterVs`; the `tsk_vs_close` calls come only after `tsk_vs_part_walk`).
 6. **`findFilesInVs` ignores the return value of its fallback calls** to `findFilesInPool` and `findFilesInFs` when no volume system is found, so a `TSK_STOP` from the fallback is visible only through `getStopProcessing()`.
 7. **The stop flag is sticky** (`TskAuto::m_stopAllProcessing`); see "Stopping".

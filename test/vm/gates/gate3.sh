@@ -217,6 +217,58 @@ gate3_tool() {
     ((rc == 0))
 }
 
+# The pool volume list check (#66) of one side: pstat's output for the
+# volume group's first physical volume (collect-vm.sh pstat_check,
+# run-pstat.sh) against the metadata the guest's LVM tools wrote
+# (vgcfgbackup): the volume group's identifier, then every volume's
+# identifier and name in the metadata's order (lib/pstat_check.py).
+gate3_pstat() {
+    local side=$1 gdir=$RUN_DIR/vm/pstat/guest dir=$RUN_DIR/vm/pstat/$1 name rc secs line ok=1
+    local what="$LVM_VG, partition $LVM_PSTAT_MEMBER of /dev/$LVM_DISK"
+    vm_require_collected || return 1
+    if [[ ! -s $gdir/steps.tsv || ! -s $dir/steps.tsv ]]; then
+        item_fail "$what: not checked: the collection of the VM's results stopped before it (see the Validation VM check)"
+        return 1
+    fi
+    IFS=$'\t' read -r name rc secs <"$gdir/steps.tsv"
+    echo "== Ground truth and the Guest side: step $name (exit status $rc, ${secs}s)"
+    cat "$gdir/pstat.log"
+    if [[ ! -s $gdir/vgcfgbackup.txt ]]; then
+        item_fail "$what: no Ground truth: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
+        return 1
+    fi
+    if [[ $side == host ]]; then
+        what="$LVM_VG, partition $LVM_PSTAT_MEMBER of the LVM disk's .vmdk"
+        vm_host_run "$dir" "$what" || return 1
+    elif [[ $rc != 0 ]]; then
+        item_fail "$what: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
+        return 1
+    fi
+    if [[ ! -f $dir/pstat.out || ! -f $dir/pstat.status ]]; then
+        item_fail "$what: pstat did not run (see the log)"
+        return 1
+    fi
+    echo "== pstat (exit status $(<"$dir/pstat.status"))"
+    cat "$dir/pstat.out" "$dir/pstat.err" 2>/dev/null
+    if [[ $(<"$dir/pstat.status") != 0 ]]; then
+        item_fail "$what: pstat failed (exit $(<"$dir/pstat.status")): $(head -n1 "$dir/pstat.err")"
+        ok=
+    fi
+    if [[ -s $dir/pstat.err && $(<"$dir/pstat.status") == 0 ]]; then
+        item_warn "$what: pstat wrote to standard error: $(head -n1 "$dir/pstat.err")"
+    fi
+    echo "== comparison with vgcfgbackup"
+    while IFS= read -r line; do
+        echo "$line"
+        case $line in
+        'OK   '*) item_note "$what: ${line#OK   }" ;;
+        'FAIL '*) item_fail "$what: ${line#FAIL }"; ok= ;;
+        *) item_fail "$what: pstat_check.py: $line"; ok= ;;
+        esac
+    done < <("$VALIDATE_LIB/pstat_check.py" compare "$gdir/vgcfgbackup.txt" "$dir/pstat.out" 2>&1)
+    [[ -n $ok ]]
+}
+
 # The VM cross-check of the LVM Fixture images (#65): what the guest's real
 # LVM tools saw on each fixture (collect-vm.sh, tsk-validate.sh lvm-fixture)
 # against the generator's record: every volume listed with its size, every
@@ -291,6 +343,10 @@ gate_3() {
             done
         done
     done
+    run_check pstat-guest "Pool volume list, Guest side: pstat, $LVM_VG (partition $LVM_PSTAT_MEMBER of /dev/$LVM_DISK)" \
+        gate3_pstat guest
+    run_check pstat-host "Pool volume list, Host side: pstat, $LVM_VG (partition $LVM_PSTAT_MEMBER of the LVM disk's .vmdk)" \
+        gate3_pstat host
     run_check lvm-fixtures "LVM fixture images in real LVM (Validation VM)" gate3_lvm_fixtures
     gate_end
 }

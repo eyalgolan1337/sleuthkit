@@ -28,6 +28,8 @@
 #   icat.tsv                    per regular file inode: inode, icat's exit
 #                               status, SHA-256 of its output (or -), first
 #                               line of its standard error
+#                               (empty when icat failed on the root
+#                               directory: the per-file runs are skipped)
 #   istat/INODE.{out,err,status}
 #   ils-a, ils-e, ils.{out,err,status}
 #                               ils -a, ils -e and ils with no option
@@ -95,6 +97,18 @@ root=$(awk -F'\t' '$1 == "/" { print $3; exit }' "$gt")
 tool icat-root icat "${where[@]}" "$image" "${root:-2}"
 : >"$out/icat-root.out" # a directory's raw content: not needed
 
+# The regular files' inodes to run icat on. None when icat failed on the
+# root directory: check-tool then reports the whole run as failed from that
+# and reads no per-file result, and a tool that crashes there would crash
+# once per file (some 50,000 times, each through the system's crash handler).
+icat_inodes() {
+    if [[ $(<"$out/icat-root.status") != 0 ]]; then
+        echo "icat: failed on the root directory (exit $(<"$out/icat-root.status")); not run per file" >&2
+        return 0
+    fi
+    awk -F'\t' '$1 !~ /^[#!]/ && $2 == "file" { print $3 }' "$gt" | sort -nu
+}
+
 : >"$out/icat.tsv"
 n=0
 while read -r inode; do
@@ -106,7 +120,7 @@ while read -r inode; do
     printf '%s\t%s\t%s\t%s\n' "$inode" "$st" "$sum" \
         "$(head -n1 "$out/icat.err.tmp" | tr '\t' ' ')" >>"$out/icat.tsv"
     n=$((n + 1))
-done < <(awk -F'\t' '$1 !~ /^[#!]/ && $2 == "file" { print $3 }' "$gt" | sort -nu)
+done < <(icat_inodes)
 rm -f "$out/icat.err.tmp"
 echo "icat: $n regular file inode(s)"
 

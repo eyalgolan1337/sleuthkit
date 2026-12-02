@@ -375,6 +375,12 @@
     <ClCompile Include="..\..\tsk\pool\apfs_pool_compat.cpp">
       <Filter>pool</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\tsk\pool\lvm2_metadata.cpp">
+      <Filter>pool</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\tsk\pool\lvm2_pool.cpp">
+      <Filter>pool</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\tsk\img\ewf.cpp">
       <Filter>img</Filter>
     </ClCompile>
@@ -601,6 +607,12 @@
       <Filter>fs</Filter>
     </ClInclude>
     <ClInclude Include="..\..\tsk\pool\apfs_pool_compat.hpp">
+      <Filter>pool</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\tsk\pool\lvm2_metadata.hpp">
+      <Filter>pool</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\tsk\pool\lvm2_pool_compat.hpp">
       <Filter>pool</Filter>
     </ClInclude>
     <ClInclude Include="..\..\tsk\img\pool.hpp">

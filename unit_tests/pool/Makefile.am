@@ -13,12 +13,13 @@ TESTS = test_pool
 check_PROGRAMS = test_pool
 
 test_pool_SOURCES = test_pool.cpp pool_test_data.h lvm_fixture.cpp \
-    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp
+    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp auto_pool_test.cpp
 
 # Test data, made before the tests run: the LVM Fixture images, their
 # records and Manifests unpacked into lvm/ (xz -d writes the images sparse),
-# and the XFS Fixture image v5's Manifest, which the record of the fixture
-# "single" names as ../xfs/v5.manifest, into xfs/. Nothing here is committed.
+# the XFS Fixture image v5's Manifest, which the record of the fixture
+# "single" names as ../xfs/v5.manifest, into xfs/, and the APFS container
+# (test/vm/fixtures/apfs/) into apfs/. Nothing here is committed.
 LVM_FIXTURE_DIR = $(VM_DIR)/fixtures/lvm
 LVM_FIXTURE_FILES = \
     $(LVM_FIXTURE_DIR)/single.img.xz $(LVM_FIXTURE_DIR)/single.volumes \
@@ -43,22 +44,30 @@ LVM_FIXTURE_FILES = \
     $(LVM_FIXTURE_DIR)/nomda.volumes \
     $(LVM_FIXTURE_DIR)/nomda-onpv0.manifest.xz \
     $(LVM_FIXTURE_DIR)/nomda-onpv1.manifest.xz \
-    $(VM_DIR)/fixtures/xfs/v5.manifest.xz
+    $(LVM_FIXTURE_DIR)/wrapped.img.xz $(LVM_FIXTURE_DIR)/wrapped.volumes \
+    $(LVM_FIXTURE_DIR)/wrapped-data.manifest.xz \
+    $(LVM_FIXTURE_DIR)/stale.img.xz $(LVM_FIXTURE_DIR)/stale.volumes \
+    $(LVM_FIXTURE_DIR)/stale-first.manifest.xz \
+    $(LVM_FIXTURE_DIR)/stale-second.manifest.xz \
+    $(VM_DIR)/fixtures/xfs/v5.manifest.xz \
+    $(VM_DIR)/fixtures/apfs/container.img.xz
 
 check_DATA = lvm-fixtures.stamp
 
 lvm-fixtures.stamp: $(LVM_FIXTURE_FILES)
-	rm -rf lvm lvm.tmp xfs xfs.tmp
-	mkdir lvm.tmp xfs.tmp
+	rm -rf lvm lvm.tmp xfs xfs.tmp apfs apfs.tmp
+	mkdir lvm.tmp xfs.tmp apfs.tmp
 	for f in $(LVM_FIXTURE_FILES); do \
 	    case $$f in \
 	    */xfs/*) cp $$f xfs.tmp/ ;; \
+	    */apfs/*) cp $$f apfs.tmp/ ;; \
 	    *) cp $$f lvm.tmp/ ;; \
 	    esac || exit 1; \
 	done
-	for f in lvm.tmp/*.xz xfs.tmp/*.xz; do xz -d $$f || exit 1; done
+	for f in lvm.tmp/*.xz xfs.tmp/*.xz apfs.tmp/*.xz; do xz -d $$f || exit 1; done
 	mv lvm.tmp lvm
 	mv xfs.tmp xfs
+	mv apfs.tmp apfs
 	touch $@
 
 CLEANFILES = lvm-fixtures.stamp
@@ -66,4 +75,4 @@ CLEANFILES = lvm-fixtures.stamp
 MAINTAINERCLEANFILES = Makefile.in
 
 clean-local:
-	-rm -rf lvm lvm.tmp xfs xfs.tmp
+	-rm -rf lvm lvm.tmp xfs xfs.tmp apfs apfs.tmp
