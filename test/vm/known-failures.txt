@@ -62,69 +62,13 @@ fls-guest      sda5       /corpus/special/socket                        type    
 fls-host       sda4       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
 fls-host       sda5       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
 
-# Gate 4, Best-effort checks (best-effort-guest, best-effort-host): none for
-# / and /boot; the LVM volume tskvg-segmented's are with the LVM lines below.
+# Gate 4, Best-effort checks (best-effort-guest, best-effort-host): none.
 
-# The LVM volumes of the second disk (#65). Since #66 libtsk opens the volume
-# group as a pool from one physical volume and lists its volumes, but no
-# volume is readable yet: the harness's get_img_info fails (pool-volume), and
-# the fstools crash on a pool volume that doesn't open (they use the pool
-# image without checking it: docs/llm/vs-and-pool.md, trap 14), which
-# check-tool reports as tool-failed. #67 reads the volumes on one physical
-# volume (xfs, control, segmented). A volume group opened from several
-# members is no pool before #69 (pool-open: spanning; striped segments read
-# from #70).
+# The LVM volumes of the second disk (#65). Since #67 libtsk reads the
+# linear volumes that lie on the physical volume the pool is opened from
+# (xfs, control, segmented). A volume group opened from several members is
+# no pool before #69 (pool-open: spanning; striped segments read from #70).
 # check            partition         subject  difference      comment
-strict-guest       tskvg-xfs         *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-strict-host        tskvg-xfs         *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-fls-guest          tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-icat-guest         tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fsstat-guest       tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ils-guest          tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-blkls-guest        tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-istat-guest        tskvg-xfs         *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ifind-guest        tskvg-xfs         *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fls-host           tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-icat-host          tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fsstat-host        tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ils-host           tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-blkls-host         tskvg-xfs         *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-istat-host         tskvg-xfs         *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ifind-host         tskvg-xfs         *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-strict-guest       tskvg-control     *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-strict-host        tskvg-control     *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-fls-guest          tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-icat-guest         tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fsstat-guest       tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ils-guest          tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-blkls-guest        tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-istat-guest        tskvg-control     *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ifind-guest        tskvg-control     *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fls-host           tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-icat-host          tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fsstat-host        tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ils-host           tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-blkls-host         tskvg-control     *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-istat-host         tskvg-control     *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ifind-host         tskvg-control     *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-strict-guest       tskvg-segmented   *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-strict-host        tskvg-segmented   *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-fls-guest          tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-icat-guest         tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fsstat-guest       tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ils-guest          tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-blkls-guest        tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-istat-guest        tskvg-segmented   *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ifind-guest        tskvg-segmented   *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fls-host           tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-icat-host          tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-fsstat-host        tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ils-host           tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-blkls-host         tskvg-segmented   *        error:tool-failed the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-istat-host         tskvg-segmented   *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-ifind-host         tskvg-segmented   *        missing           the tool crashes on a pool volume that is not readable yet (no NULL check on the pool image); volumes on one physical volume read from #67
-best-effort-guest  tskvg-segmented   *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
-best-effort-host   tskvg-segmented   *        error:pool-volume the LVM pool opens, but no volume is readable yet; volumes on one physical volume read from #67
 strict-guest       tskvg-spanning    *        error:pool-open   no LVM pool of several physical volumes yet; volume groups of several physical volumes read from #69
 strict-host        tskvg-spanning    *        error:pool-open   no LVM pool of several physical volumes yet; volume groups of several physical volumes read from #69
 strict-guest       tskvg-striped     *        error:pool-open   no LVM pool of several physical volumes yet (#69); striped volumes read from #70

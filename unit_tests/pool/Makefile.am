@@ -1,8 +1,13 @@
 # Unit tests (CppUnit) for the pool layer, through the public API only: the
 # LVM Fixture images in test/vm/fixtures/lvm/ and their records (the
 # generator's .volumes files). See docs/llm/vs-and-pool.md ("Unit tests").
+#
+# The file systems on the volumes are walked with the validation setup's
+# harness and compared with their Manifests by the comparison step
+# (test/vm/harness/, test/vm/manifest/), as the validate command does.
 VM_DIR = $(top_srcdir)/test/vm
-AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir) $(CPPUNIT_CFLAGS) \
+AM_CPPFLAGS = -I$(top_builddir) -I$(top_srcdir) -I$(VM_DIR)/manifest \
+    -I$(VM_DIR)/harness $(CPPUNIT_CFLAGS) \
     -DPOOL_TEST_DATA_DIR='"$(abs_builddir)"'
 AM_CXXFLAGS += -Wno-unused-command-line-argument
 LDADD = ../../tsk/libtsk.la $(CPPUNIT_LIBS)
@@ -13,7 +18,9 @@ TESTS = test_pool
 check_PROGRAMS = test_pool
 
 test_pool_SOURCES = test_pool.cpp pool_test_data.h lvm_fixture.cpp \
-    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp auto_pool_test.cpp
+    lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp auto_pool_test.cpp \
+    lvm_read_test.cpp changed_image.h vm_harness.cpp \
+    vm_manifest.cpp vm_compare.cpp vm_sha256.cpp
 
 # Test data, made before the tests run: the LVM Fixture images, their
 # records and Manifests unpacked into lvm/ (xz -d writes the images sparse),

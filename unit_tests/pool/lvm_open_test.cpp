@@ -5,9 +5,11 @@
  * is not an LVM2 physical volume, or has damaged metadata, does not open; an
  * APFS container is still detected as APFS.
  *
- * No volume is readable yet: get_img_info returns NULL with a TSK error for
- * every volume until #67. Several members open together from #69.
+ * get_img_info gives a pool image for exactly the volumes that are not
+ * flagged (what it reads: lvm_read_test.cpp) and NULL with a TSK error for
+ * the others. Several members open together from #69.
  */
+#include "changed_image.h"
 #include "lvm_fixture.h"
 #include "pool_test_data.h"
 
@@ -15,21 +17,21 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
-#include <unistd.h>
-
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
 #include <vector>
 
+using pooltest::ChangedImage;
 using pooltest::FixtureLv;
 using pooltest::FixturePv;
 using pooltest::FixtureRecord;
+using pooltest::read_file;
+using pooltest::uses_another_pv;
 
 namespace {
 
@@ -119,26 +121,11 @@ expect_no_pool(const std::string &what, TSK_IMG_INFO *img, TSK_OFF_T offset)
     }
 }
 
-// True if the record's segments of the volume name a physical volume other
-// than `pv` ("0+8:pv0@8,8+8:pv1@0": each area is <pv>@<extent>).
-bool
-uses_another_pv(const FixtureLv &lv, const std::string &pv)
-{
-    size_t at = 0;
-    while ((at = lv.segments.find('@', at)) != std::string::npos) {
-        const size_t from = lv.segments.find_last_of(":/", at) + 1;
-        if (lv.segments.substr(from, at - from) != pv) {
-            return true;
-        }
-        ++at;
-    }
-    return false;
-}
-
 // The pool of one physical volume of a fixture against its record: the
 // pool's fields (the table in #6's brief) and the volume list, in metadata
-// order. A volume the record calls not openable, or with a segment on
-// another physical volume, is flagged; none is readable yet.
+// order. A volume the record calls not openable, a striped one (until #70),
+// or one with a segment on another physical volume, is flagged, and
+// get_img_info fails for it; the others give a pool image.
 void
 check_pool(const std::string &what, const TSK_POOL_INFO *pool,
     const FixtureRecord &rec, const FixturePv &pv)
@@ -167,7 +154,8 @@ check_pool(const std::string &what, const TSK_POOL_INFO *pool,
         CPPUNIT_ASSERT_EQUAL_MESSAGE(w, lv.name, std::string(vol->desc));
         CPPUNIT_ASSERT_MESSAGE(w, vol->password_hint == nullptr);
         CPPUNIT_ASSERT_MESSAGE(w, vol->prev == prev);
-        const bool openable = lv.openable && !uses_another_pv(lv, pv.name);
+        const bool openable =
+            lv.openable && lv.type == "linear" && !uses_another_pv(lv, pv.name);
         int flags = 0;
         if (!lv.visible) {
             flags |= TSK_POOL_VOLUME_FLAG_HIDDEN;
@@ -177,27 +165,30 @@ check_pool(const std::string &what, const TSK_POOL_INFO *pool,
         }
         CPPUNIT_ASSERT_EQUAL_MESSAGE(w, flags, static_cast<int>(vol->flags));
 
-        // Until #67 no volume is readable.
         tsk_error_reset();
-        TSK_IMG_INFO *vol_img = pool->get_img_info(pool, vol->block);
-        if (vol_img != nullptr) {
-            tsk_img_close(vol_img);
-            CPPUNIT_FAIL(w + ": get_img_info gave an image");
+        const ImgPtr vol_img(pool->get_img_info(pool, vol->block));
+        if (openable) {
+            CPPUNIT_ASSERT_MESSAGE(w, vol_img != nullptr);
         }
-        CPPUNIT_ASSERT_MESSAGE(w, last_errno() != 0);
+        else {
+            CPPUNIT_ASSERT_MESSAGE(w, vol_img == nullptr);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                w, uint32_t(TSK_ERR_POOL_GENPOOL), last_errno());
+        }
         prev = vol;
         vol = vol->next;
     }
     CPPUNIT_ASSERT_MESSAGE(what, vol == nullptr);
 
-    // Volume numbers that don't exist: 0 ("no pool" for the tools) and one
-    // past the last.
+    // Volume numbers that don't exist: 0 ("no pool" for the tools), one
+    // past the last, the largest.
     for (const TSK_DADDR_T block :
-        {TSK_DADDR_T(0), TSK_DADDR_T(rec.lvs.size() + 1)}) {
+        {TSK_DADDR_T(0), TSK_DADDR_T(rec.lvs.size() + 1), ~TSK_DADDR_T(0)}) {
         tsk_error_reset();
         CPPUNIT_ASSERT_MESSAGE(
             what, pool->get_img_info(pool, block) == nullptr);
-        CPPUNIT_ASSERT_MESSAGE(what, last_errno() != 0);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            what, uint32_t(TSK_ERR_POOL_ARG), last_errno());
     }
 }
 
@@ -270,16 +261,6 @@ put_le32(std::string &data, size_t at, uint32_t v)
     }
 }
 
-std::string
-read_file(const std::string &path)
-{
-    std::ifstream in(path, std::ios::binary);
-    CPPUNIT_ASSERT_MESSAGE(path, in.good());
-    std::ostringstream out;
-    out << in.rdbuf();
-    return out.str();
-}
-
 // The layout of the fixtures' physical volumes (lvm-fixtures.py): the label
 // in sector 1, the metadata area header at 4 KiB, its one raw location at
 // byte 40 of the header.
@@ -297,34 +278,6 @@ raw_location(const std::string &image)
 {
     return {le(image, MDA + 40, 8), le(image, MDA + 48, 8)};
 }
-
-// A changed copy of a Fixture image, in the test data directory until the
-// test ends.
-class ChangedImage {
-  public:
-    ChangedImage(const std::string &name, const std::string &content)
-        : path_(pooltest::data_path("lvm/changed-" + name))
-    {
-        std::ofstream out(path_, std::ios::binary | std::ios::trunc);
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        out.close();
-        CPPUNIT_ASSERT_MESSAGE(path_, out.good());
-    }
-    ~ChangedImage()
-    {
-        unlink(path_.c_str());
-    }
-    ChangedImage(const ChangedImage &) = delete;
-    ChangedImage &operator=(const ChangedImage &) = delete;
-
-    const std::string &path() const
-    {
-        return path_;
-    }
-
-  private:
-    std::string path_;
-};
 
 // The fixture "wrapped" (one physical volume at offset 0, one volume) with
 // `change` applied to its image: does it still open?
@@ -815,6 +768,12 @@ class LvmOpenTest : public CppUnit::TestFixture {
                 false},
             {"on a physical volume the metadata doesn't have", "\"pv0\", 0",
                 "\"pv7\", 0", false},
+            {"two stripes on the member (read from #70)",
+                "extent_count = 8\n\ntype = \"striped\"\nstripe_count = "
+                "1\n\nstripes = [\n\"pv0\", 0",
+                "extent_count = 8\n\ntype = \"striped\"\nstripe_count = "
+                "2\nstripe_size = 128\n\nstripes = [\n\"pv0\", 0, \"pv0\", 4",
+                false},
             {"two stripes with no stripe size",
                 "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
                 "stripe_count = 2\n\nstripes = [\n\"pv0\", 0, \"pv0\", 4",

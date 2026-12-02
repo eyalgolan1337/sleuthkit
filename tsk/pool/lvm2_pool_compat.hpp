@@ -37,9 +37,16 @@ class LVM2Pool : public TSKPool {
         return _vg;
     }
 
-    /// True if every segment of the volume is linear or striped, lies on
-    /// physical volumes that are members of this pool and fits them.
+    /// True if every segment of the volume is linear (one stripe; striped
+    /// segments are not read yet), lies on the physical volume of this pool
+    /// and fits it, and every byte of the volume has an image offset.
     bool openable(const LVM2LogicalVolume &lv) const;
+
+    /// Reads `len` bytes at byte `offset` of an openable logical volume.
+    /// Returns the number of bytes read, fewer at the end of the volume or
+    /// where the image ends, or -1 with a TSK error if none can be read.
+    ssize_t read_volume(const LVM2LogicalVolume &lv, uint64_t offset, char *buf,
+        size_t len) const;
 
   protected:
     bool load_volume_group(const LVM2Label &label);

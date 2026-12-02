@@ -164,6 +164,20 @@ read_fixture_record(
     return true;
 }
 
+bool
+uses_another_pv(const FixtureLv &lv, const std::string &pv)
+{
+    size_t at = 0;
+    while ((at = lv.segments.find('@', at)) != std::string::npos) {
+        const size_t from = lv.segments.find_last_of(":/", at) + 1;
+        if (lv.segments.substr(from, at - from) != pv) {
+            return true;
+        }
+        ++at;
+    }
+    return false;
+}
+
 const std::vector<std::string> &
 lvm_fixture_names()
 {
