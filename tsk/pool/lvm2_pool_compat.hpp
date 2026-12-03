@@ -39,12 +39,15 @@ class LVM2Pool : public TSKPool {
         return _vg;
     }
 
-    /// True if every segment of the volume is linear or striped and can be
-    /// mapped (its extents divide into its stripes, and each stripe's area
-    /// into whole stripe units), every area lies on a physical volume that
-    /// is a member of this pool and fits it, and every byte of the volume
-    /// has an image offset.
-    bool openable(const LVM2LogicalVolume &lv) const;
+    /// True if the volume (one of volume_group().lvs) can be read: every
+    /// segment is linear or striped and can be mapped (it has extents,
+    /// they divide into its stripes, and each stripe's area into whole
+    /// stripe units), every area lies on a physical volume that is a member
+    /// of this pool and fits it, every byte of the volume has an image
+    /// offset, and the metadata leaves no doubt about it: no other volume
+    /// has its name or its identifier, and none of its areas shares an
+    /// extent with another area.
+    bool openable(const LVM2LogicalVolume &lv) const noexcept;
 
     /// Reads `len` bytes at byte `offset` of an openable logical volume.
     /// Returns the number of bytes read, fewer at the end of the volume or
@@ -67,6 +70,11 @@ class LVM2Pool : public TSKPool {
     };
 
     bool load_volume_group(const std::vector<LVM2Label> &labels);
+    /// What openable() says of a volume, but for the doubts that only
+    /// show with the other volumes.
+    bool mappable(const LVM2LogicalVolume &lv) const;
+    /// Sets _openable for every volume.
+    void find_openable();
     /// The member that is the physical volume of this section name in the
     /// metadata, or NULL if that one was not given.
     const Member *find_member(const std::string &pv_name) const;
@@ -85,8 +93,11 @@ class LVM2Pool : public TSKPool {
     TSK_IMG_INFO *_img;
     TSK_OFF_T _offset;
     LVM2VolumeGroup _vg;
-    /// The members that the metadata lists as physical volumes.
+    /// The members that the metadata lists as physical volumes, each
+    /// once and under a name of its own.
     std::vector<Member> _present;
+    /// For each volume of _vg.lvs, whether it can be read.
+    std::vector<bool> _openable;
 };
 
 class LVM2PoolCompat : public TSKPoolCompat<LVM2Pool> {

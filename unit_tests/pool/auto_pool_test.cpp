@@ -12,6 +12,7 @@
 #include "compare.h"
 #include "harness.h"
 #include "lvm_fixture.h"
+#include "lvm_patch.h"
 #include "manifest.h"
 #include "pool_test_data.h"
 
@@ -339,6 +340,7 @@ class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(harness_lists_pool_volumes);
     CPPUNIT_TEST(volume_groups_of_one_disk_are_each_walked_once);
     CPPUNIT_TEST(volume_group_whose_first_partition_is_skipped);
+    CPPUNIT_TEST(damaged_physical_volume_is_an_error_and_the_walk_goes_on);
     CPPUNIT_TEST(volume_groups_are_walked_again_by_a_second_walk);
     CPPUNIT_TEST(skipped_volume_group_is_offered_from_each_member);
     CPPUNIT_TEST(find_files_in_pool_opens_one_member);
@@ -803,6 +805,103 @@ class AutoPoolTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(
             walker.pool_offsets == std::vector<uint64_t>({spanning, nomda}));
         check_disk_volumes(walker, spanning, nomda);
+    }
+
+    // A disk with a damaged physical volume (#71): what cannot be read is
+    // registered as errors, and the walk goes on with the rest of the disk.
+    void damaged_physical_volume_is_an_error_and_the_walk_goes_on()
+    {
+        using PoolVolume = PoolWalker::PoolVolume;
+        const uint64_t spanning = pooltest::LvmDisk::offset(0);
+        const uint64_t nomda = pooltest::LvmDisk::offset(3);
+        // One byte of the metadata text changed: its checksum is wrong.
+        const auto damage_text = [](std::string &pv) {
+            pv[pooltest::MDA + pooltest::raw_location(pv).offset + 20] ^= 0x01;
+        };
+        {
+            // The text of nomda-pv0, the only copy of its volume group's
+            // metadata: neither of the group's partitions is a pool, and
+            // none holds a file system. The other group is walked whole.
+            const pooltest::LvmDisk disk(
+                [&damage_text](unsigned n, std::string &pv) {
+                    if (n == 3) {
+                        damage_text(pv);
+                    }
+                });
+            PoolWalker walker;
+            const ImgPtr img = open_path(disk.path());
+            attach(walker, img, "damaged metadata");
+            CPPUNIT_ASSERT_EQUAL(
+                static_cast<uint8_t>(1), walker.findFilesInImg());
+            const std::vector<TskAuto::error_record> errors =
+                walker.getErrorList();
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                errors_text(walker), size_t(2), errors.size());
+            for (const TskAuto::error_record &rec : errors) {
+                CPPUNIT_ASSERT_EQUAL(int(TSK_ERR_FS_UNKTYPE), rec.code);
+            }
+            CPPUNIT_ASSERT(
+                walker.pool_offsets == std::vector<uint64_t>({spanning}));
+            CPPUNIT_ASSERT(walker.pool_file_systems ==
+                std::vector<PoolVolume>(
+                    {{spanning, 0}, {spanning, 1}, {spanning, 2}}));
+            CPPUNIT_ASSERT(walker.pool_paths[PoolVolume(spanning, 1)] ==
+                manifest_paths("lvm/spanning-span.manifest"));
+        }
+        {
+            // The label of spanning-pv1 (the first partition): it is no
+            // physical volume, and holds no file system. Its group is
+            // walked from the other member: the volume on that one is
+            // read, the two that need the damaged one are an error each.
+            // The other group is walked whole.
+            const pooltest::LvmDisk disk([](unsigned n, std::string &pv) {
+                if (n == 0) {
+                    pv[pooltest::LABEL + 70] ^= 0x01;
+                }
+            });
+            PoolWalker walker;
+            const ImgPtr img = open_path(disk.path());
+            attach(walker, img, "damaged label");
+            CPPUNIT_ASSERT_EQUAL(
+                static_cast<uint8_t>(1), walker.findFilesInImg());
+            const std::vector<TskAuto::error_record> errors =
+                walker.getErrorList();
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                errors_text(walker), size_t(3), errors.size());
+            CPPUNIT_ASSERT_EQUAL(int(TSK_ERR_FS_UNKTYPE), errors[0].code);
+            check_error(errors[1], TSK_ERR_POOL_GENPOOL, "Block: 2");
+            check_error(errors[2], TSK_ERR_POOL_GENPOOL, "Block: 3");
+            const uint64_t other = pooltest::LvmDisk::offset(2);
+            CPPUNIT_ASSERT(
+                walker.pool_offsets == std::vector<uint64_t>({other, nomda}));
+            CPPUNIT_ASSERT(walker.pool_file_systems ==
+                std::vector<PoolVolume>({{other, 0}, {nomda, 0}, {nomda, 1}}));
+            CPPUNIT_ASSERT(walker.pool_paths[PoolVolume(other, 0)] ==
+                manifest_paths("lvm/spanning-onpv0.manifest"));
+            CPPUNIT_ASSERT(walker.pool_paths[PoolVolume(nomda, 1)] ==
+                manifest_paths("lvm/nomda-onpv1.manifest"));
+        }
+        {
+            // The text of spanning-pv1, its label whole: a member like one
+            // without a metadata area. Nothing is lost.
+            const pooltest::LvmDisk disk(
+                [&damage_text](unsigned n, std::string &pv) {
+                    if (n == 0) {
+                        damage_text(pv);
+                    }
+                });
+            PoolWalker walker;
+            const ImgPtr img = open_path(disk.path());
+            attach(walker, img, "damaged copy");
+            const uint8_t rc = walker.findFilesInImg();
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                errors_text(walker), static_cast<uint8_t>(0), rc);
+            // The group is found from the member that has the metadata.
+            const uint64_t other = pooltest::LvmDisk::offset(2);
+            CPPUNIT_ASSERT(
+                walker.pool_offsets == std::vector<uint64_t>({other, nomda}));
+            check_disk_volumes(walker, other, nomda);
+        }
     }
 
     // A second walk of the same open image walks every volume group again,

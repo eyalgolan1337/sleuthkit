@@ -16,6 +16,7 @@
  */
 #include "changed_image.h"
 #include "lvm_fixture.h"
+#include "lvm_patch.h"
 #include "pool_test_data.h"
 #include "sha256.h"
 
@@ -37,26 +38,25 @@ using pooltest::ChangedImage;
 using pooltest::FixtureLv;
 using pooltest::FixturePv;
 using pooltest::FixtureRecord;
+using pooltest::ImgPtr;
+using pooltest::LABEL;
+using pooltest::last_errno;
+using pooltest::le;
+using pooltest::lvm_crc;
+using pooltest::MDA;
+using pooltest::MDA_SIZE;
+using pooltest::metadata_text;
+using pooltest::open_path;
+using pooltest::PoolPtr;
+using pooltest::put_le32;
+using pooltest::raw_location;
+using pooltest::RawLocation;
 using pooltest::read_file;
+using pooltest::replaced;
+using pooltest::set_metadata_text;
 using pooltest::uses_another_pv;
 
 namespace {
-
-struct ImgCloser {
-    void operator()(TSK_IMG_INFO *p) const
-    {
-        tsk_img_close(p);
-    }
-};
-using ImgPtr = std::unique_ptr<TSK_IMG_INFO, ImgCloser>;
-
-struct PoolCloser {
-    void operator()(const TSK_POOL_INFO *p) const
-    {
-        tsk_pool_close(p);
-    }
-};
-using PoolPtr = std::unique_ptr<const TSK_POOL_INFO, PoolCloser>;
 
 struct VsCloser {
     void operator()(TSK_VS_INFO *p) const
@@ -87,23 +87,9 @@ record(const std::string &name)
 }
 
 ImgPtr
-open_path(const std::string &path)
-{
-    ImgPtr img(tsk_img_open_utf8_sing(path.c_str(), TSK_IMG_TYPE_RAW, 0));
-    CPPUNIT_ASSERT_MESSAGE(path, img != nullptr);
-    return img;
-}
-
-ImgPtr
 open_image(const std::string &name)
 {
     return open_path(pooltest::data_path("lvm/" + name));
-}
-
-uint32_t
-last_errno()
-{
-    return static_cast<uint32_t>(tsk_error_get_errno());
 }
 
 // The error of an open that finds no pool of the type: what a failed APFS
@@ -234,57 +220,6 @@ is_lvm_id(const std::string &id)
     return true;
 }
 
-// lvm2's calc_crc: CRC-32 (reflected, polynomial 0xEDB88320) from
-// 0xf597a6cf, with no final inversion.
-uint32_t
-lvm_crc(const std::string &data, size_t from, size_t len)
-{
-    uint32_t crc = 0xf597a6cf;
-    for (size_t i = from; i < from + len; ++i) {
-        crc ^= static_cast<unsigned char>(data[i]);
-        for (int bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
-        }
-    }
-    return crc;
-}
-
-uint64_t
-le(const std::string &data, size_t at, unsigned bytes)
-{
-    uint64_t v = 0;
-    for (unsigned i = bytes; i-- > 0;) {
-        v = (v << 8) | static_cast<unsigned char>(data[at + i]);
-    }
-    return v;
-}
-
-void
-put_le32(std::string &data, size_t at, uint32_t v)
-{
-    for (unsigned i = 0; i < 4; ++i) {
-        data[at + i] = static_cast<char>(v >> (8 * i));
-    }
-}
-
-// The layout of the fixtures' physical volumes (lvm-fixtures.py): the label
-// in sector 1, the metadata area header at 4 KiB, its one raw location at
-// byte 40 of the header.
-const size_t LABEL = 512;
-const size_t MDA = 4096;
-const size_t MDA_SIZE = 1024 * 1024 - 4096;
-
-struct RawLocation {
-    uint64_t offset; // of the text, in the metadata area
-    uint64_t size;
-};
-
-RawLocation
-raw_location(const std::string &image)
-{
-    return {le(image, MDA + 40, 8), le(image, MDA + 48, 8)};
-}
-
 // The fixture "wrapped" (one physical volume at offset 0, one volume) with
 // `change` applied to its image: does it still open?
 template <typename Change>
@@ -296,42 +231,6 @@ expect_no_pool_after(const std::string &what, Change change)
     const ChangedImage changed(what + ".img", image);
     const ImgPtr img = open_path(changed.path());
     expect_no_pool(what, img.get(), 0);
-}
-
-// The committed metadata text of a fixture's physical volume at offset 0,
-// with its final NUL, put together if it wraps.
-std::string
-metadata_text(const std::string &image)
-{
-    const RawLocation loc = raw_location(image);
-    const size_t first =
-        static_cast<size_t>(std::min(loc.size, MDA_SIZE - loc.offset));
-    return image.substr(MDA + static_cast<size_t>(loc.offset), first) +
-        image.substr(MDA + 512, static_cast<size_t>(loc.size) - first);
-}
-
-// Makes `text` the committed metadata: one copy right after the metadata
-// area's header, the header's raw location and checksums put right.
-void
-set_metadata_text(std::string &image, const std::string &text)
-{
-    image.replace(MDA + 512, MDA_SIZE - 512, std::string(MDA_SIZE - 512, '\0'));
-    image.replace(MDA + 512, text.size(), text);
-    for (unsigned i = 0; i < 8; ++i) {
-        image[MDA + 40 + i] = static_cast<char>(uint64_t(512) >> (8 * i));
-        image[MDA + 48 + i] =
-            static_cast<char>(uint64_t(text.size()) >> (8 * i));
-    }
-    put_le32(image, MDA + 56, lvm_crc(text, 0, text.size()));
-    put_le32(image, MDA, lvm_crc(image, MDA + 4, 508));
-}
-
-std::string
-replaced(std::string text, const std::string &from, const std::string &to)
-{
-    const size_t at = text.find(from);
-    CPPUNIT_ASSERT_MESSAGE(from, at != std::string::npos);
-    return text.replace(at, from.size(), to);
 }
 
 // Opens the fixture "wrapped" with its metadata text replaced by `text`
@@ -1028,6 +927,9 @@ class LvmOpenTest : public CppUnit::TestFixture {
             "extent_count = 8\n\ntype = \"striped\"\nstripe_count = 1\n\n"
             "stripes = [\n\"pv0\", 0\n]\n}\n\nsegment1 {\nstart_extent = 0\n"
             "extent_count = 8\n";
+        // The same on extents of their own (of a physical volume of 16).
+        const std::string two_segments_apart =
+            replaced(two_segments, "\"pv0\", 0", "\"pv0\", 8");
         const struct {
             const char *what;
             std::vector<std::pair<std::string, std::string>> changes;
@@ -1067,8 +969,10 @@ class LvmOpenTest : public CppUnit::TestFixture {
         }
         // The control: the two segments with the fixture's extent size.
         int flags = -1;
-        CPPUNIT_ASSERT(opens_with_text(
-            "two segments", replaced(text, one_segment, two_segments), &flags));
+        CPPUNIT_ASSERT(opens_with_text("two segments",
+            replaced(replaced(text, one_segment, two_segments_apart),
+                "pe_count = 8", "pe_count = 16"),
+            &flags));
         CPPUNIT_ASSERT_EQUAL(0, flags);
 
         // A volume group with no logical volumes: an empty list.

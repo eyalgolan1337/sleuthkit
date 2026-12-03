@@ -1,0 +1,26 @@
+# Leaks that `make check-valgrind` does not report: upstream's, in the image
+# layer, not in the code under test. Each of these functions leaks when the
+# file is not of its format, which is every open with TSK_IMG_TYPE_DETECT of
+# a raw image (the validation setup's harness opens its images that way).
+# See docs/llm/base-and-img.md, "Known defects and traps".
+{
+   upstream-aff_open-leaks-on-another-format
+   Memcheck:Leak
+   match-leak-kinds: definite,indirect
+   ...
+   fun:aff_open
+}
+{
+   upstream-vmdk_open-leaks-on-another-format
+   Memcheck:Leak
+   match-leak-kinds: definite,indirect
+   ...
+   fun:vmdk_open
+}
+{
+   upstream-vhdi_open-leaks-on-another-format
+   Memcheck:Leak
+   match-leak-kinds: definite,indirect
+   ...
+   fun:vhdi_open
+}

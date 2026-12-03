@@ -86,14 +86,16 @@ bool lvm2_read_label(TSK_IMG_INFO *img, TSK_OFF_T offset, LVM2Label &label);
  * Reads the committed metadata text of one metadata area: the one its
  * header's first raw location names, also when it wraps around the end of
  * the area. Checks the checksums of the header and of the text.
- * @returns false if the area holds no valid committed text
+ * @returns false if the area holds no valid committed text, or one of more
+ * than 64 MiB
  */
 bool lvm2_read_metadata_text(TSK_IMG_INFO *img, TSK_OFF_T offset,
     const LVM2Area &area, std::string &text);
 
 /**
  * Parses text metadata into the volume group it describes.
- * @returns false if the text is not the metadata of a volume group
+ * @returns false if the text is not the metadata of a volume group, or has
+ * more sections, assignments and values than are kept (2^20)
  */
 bool lvm2_parse_metadata(const std::string &text, LVM2VolumeGroup &vg);
 

@@ -53,15 +53,15 @@ fls-host       sda6       /corpus/dirs/btree/N                         extra   p
 # fls prints a socket's metadata type as h: tsk_fs_meta_type_str
 # (tsk/fs/fs_inode.c) has s and h in the wrong order for TSK_FS_META_TYPE_ENUM
 # (7 SHAD, 8 SOCK), so the listing says s/h. Upstream output defect, not fixed
-# here; the harness reads meta->type and isn't affected.
-fls-guest      sda6       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-host       sda6       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
+# here (#84); the harness reads meta->type and isn't affected.
+fls-guest      sda6       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-host       sda6       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
 
 # fls prints a socket as s/h on XFS too (tsk_fs_meta_type_str order, above).
-fls-guest      sda4       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-guest      sda5       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-host       sda4       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-host       sda5       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
+fls-guest      sda4       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-guest      sda5       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-host       sda4       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-host       sda5       /corpus/special/socket                        type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
 
 # Gate 4, Best-effort checks (best-effort-guest, best-effort-host): none.
 
@@ -102,16 +102,16 @@ fls-guest          tskvg-control     /corpus/dirs/btree/)                       
 fls-guest          tskvg-control     /corpus/dirs/btree/M^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
 fls-guest          tskvg-control     /corpus/dirs/btree/V^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
 fls-guest          tskvg-control     /corpus/dirs/btree/i^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-guest          tskvg-xfs         /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-guest          tskvg-control     /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-guest          tskvg-segmented   /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
+fls-guest          tskvg-xfs         /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-guest          tskvg-control     /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-guest          tskvg-segmented   /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
 fls-host           tskvg-control     /corpus/dirs/btree/)                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 fls-host           tskvg-control     /corpus/dirs/btree/M^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
 fls-host           tskvg-control     /corpus/dirs/btree/V^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
 fls-host           tskvg-control     /corpus/dirs/btree/i^                        extra   phantom name from an htree dx_node block parsed as dirents (#32)
-fls-host           tskvg-xfs         /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-host           tskvg-control     /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
-fls-host           tskvg-segmented   /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order)
+fls-host           tskvg-xfs         /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-host           tskvg-control     /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
+fls-host           tskvg-segmented   /corpus/special/socket                       type    fls prints a socket as s/h (tsk_fs_meta_type_str order, #84)
 
 # The TskAuto walk of the LVM disk (#68) reads the same file systems as the
 # Strict checks, so the ext4 Control volume shows the same ext4 defects.

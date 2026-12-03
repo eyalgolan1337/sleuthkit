@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <map>
 #include <new>
 #include <stdexcept>
 #include <tuple>
@@ -109,6 +110,15 @@ LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
         return false;
     }
 
+    // A name or an identifier that two physical volumes of the metadata
+    // have does not say which one is meant: neither is a member.
+    std::map<std::string, unsigned> pv_names;
+    std::map<std::string, unsigned> pv_ids;
+    for (const LVM2PhysicalVolume &pv : _vg.pvs) {
+        ++pv_names[pv.name];
+        ++pv_ids[without_dashes(pv.id)];
+    }
+
     for (size_t i = 0; i < labels.size(); ++i) {
         const LVM2PhysicalVolume *pv = nullptr;
         for (const LVM2PhysicalVolume &candidate : _vg.pvs) {
@@ -116,6 +126,10 @@ LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
                 pv = &candidate;
                 break;
             }
+        }
+        if (pv != nullptr &&
+            (pv_names[pv->name] > 1 || pv_ids[labels[i].pv_uuid] > 1)) {
+            continue;
         }
         if (pv == nullptr) {
             // A member that has metadata of this volume group, which the
@@ -153,7 +167,67 @@ LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
     _dev_block_size = _img->sector_size;
     _num_blocks = extents * _vg.extent_size;
     _num_vols = static_cast<int>(_vg.lvs.size());
+    find_openable();
     return true;
+}
+
+void
+LVM2Pool::find_openable()
+{
+    _openable.assign(_vg.lvs.size(), false);
+    std::map<std::string, unsigned> names;
+    std::map<std::string, unsigned> ids;
+    for (const LVM2LogicalVolume &lv : _vg.lvs) {
+        ++names[lv.name];
+        ++ids[lv.id];
+    }
+
+    // Every area of every volume: extents of a physical volume.
+    struct Area {
+        const std::string *pv_name;
+        uint64_t start;
+        uint64_t end;
+        size_t lv;
+    };
+    std::vector<Area> areas;
+    for (size_t i = 0; i < _vg.lvs.size(); ++i) {
+        const LVM2LogicalVolume &lv = _vg.lvs[i];
+        _openable[i] = names[lv.name] == 1 && ids[lv.id] == 1 && mappable(lv);
+        for (const LVM2Segment &seg : lv.segments) {
+            const uint64_t stripes = seg.stripes.size();
+            if (stripes == 0 || seg.extent_count == 0) {
+                continue;
+            }
+            // Rounded up, for a segment that does not divide.
+            const uint64_t extents = (seg.extent_count - 1) / stripes + 1;
+            for (const LVM2Stripe &stripe : seg.stripes) {
+                const uint64_t end = extents > UINT64_MAX - stripe.start_extent
+                    ? UINT64_MAX
+                    : stripe.start_extent + extents;
+                areas.push_back({&stripe.pv_name, stripe.start_extent, end, i});
+            }
+        }
+    }
+    // In the order of their first extents, an area that starts before the
+    // end of one before it shares an extent with the one of those that
+    // ends last.
+    std::sort(areas.begin(), areas.end(), [](const Area &a, const Area &b) {
+        const int names = a.pv_name->compare(*b.pv_name);
+        return names != 0 ? names < 0 : a.start < b.start;
+    });
+    const Area *last = nullptr;
+    for (const Area &area : areas) {
+        if (last != nullptr && *last->pv_name == *area.pv_name) {
+            if (area.start < last->end) {
+                _openable[area.lv] = false;
+                _openable[last->lv] = false;
+            }
+            if (area.end <= last->end) {
+                continue;
+            }
+        }
+        last = &area;
+    }
 }
 
 const LVM2Pool::Member *
@@ -168,7 +242,14 @@ LVM2Pool::find_member(const std::string &pv_name) const
 }
 
 bool
-LVM2Pool::openable(const LVM2LogicalVolume &lv) const
+LVM2Pool::openable(const LVM2LogicalVolume &lv) const noexcept
+{
+    const size_t index = static_cast<size_t>(&lv - _vg.lvs.data());
+    return index < _openable.size() && _openable[index];
+}
+
+bool
+LVM2Pool::mappable(const LVM2LogicalVolume &lv) const
 {
     if (lv.segments.empty() ||
         _vg.extent_size > UINT64_MAX / LVM2_SECTOR_SIZE) {
@@ -184,7 +265,7 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
     for (const LVM2Segment &seg : lv.segments) {
         const uint64_t stripes = seg.stripes.size();
         if ((seg.type != "striped" && seg.type != "linear") || stripes == 0 ||
-            seg.start_extent != next_extent ||
+            seg.extent_count == 0 || seg.start_extent != next_extent ||
             seg.extent_count % stripes != 0) {
             return false;
         }
