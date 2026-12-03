@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <functional>
 #include <map>
 #include <new>
 #include <stdexcept>
@@ -157,9 +158,11 @@ LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
     if (extents > UINT64_MAX / _vg.extent_size || _vg.lvs.size() > INT_MAX) {
         return false;
     }
-    for (const LVM2LogicalVolume &lv : _vg.lvs) {
+    for (LVM2LogicalVolume &lv : _vg.lvs) {
+        // A size in sectors past 64 bits: listed with no segments.
         if (lv.extent_count > UINT64_MAX / _vg.extent_size) {
-            return false;
+            lv.segments.clear();
+            lv.extent_count = 0;
         }
     }
 
@@ -179,7 +182,7 @@ LVM2Pool::find_openable()
     std::map<std::string, unsigned> ids;
     for (const LVM2LogicalVolume &lv : _vg.lvs) {
         ++names[lv.name];
-        ++ids[lv.id];
+        ++ids[without_dashes(lv.id)];
     }
 
     // Every area of every volume: extents of a physical volume.
@@ -192,7 +195,8 @@ LVM2Pool::find_openable()
     std::vector<Area> areas;
     for (size_t i = 0; i < _vg.lvs.size(); ++i) {
         const LVM2LogicalVolume &lv = _vg.lvs[i];
-        _openable[i] = names[lv.name] == 1 && ids[lv.id] == 1 && mappable(lv);
+        _openable[i] = names[lv.name] == 1 && ids[without_dashes(lv.id)] == 1 &&
+            mappable(lv);
         for (const LVM2Segment &seg : lv.segments) {
             const uint64_t stripes = seg.stripes.size();
             if (stripes == 0 || seg.extent_count == 0) {
@@ -212,8 +216,8 @@ LVM2Pool::find_openable()
     // end of one before it shares an extent with the one of those that
     // ends last.
     std::sort(areas.begin(), areas.end(), [](const Area &a, const Area &b) {
-        const int names = a.pv_name->compare(*b.pv_name);
-        return names != 0 ? names < 0 : a.start < b.start;
+        const int order = a.pv_name->compare(*b.pv_name);
+        return order != 0 ? order < 0 : a.start < b.start;
     });
     const Area *last = nullptr;
     for (const Area &area : areas) {
@@ -244,8 +248,14 @@ LVM2Pool::find_member(const std::string &pv_name) const
 bool
 LVM2Pool::openable(const LVM2LogicalVolume &lv) const noexcept
 {
-    const size_t index = static_cast<size_t>(&lv - _vg.lvs.data());
-    return index < _openable.size() && _openable[index];
+    // Only a volume of _vg.lvs has an answer.
+    const std::less<const LVM2LogicalVolume *> before;
+    const LVM2LogicalVolume *const first = _vg.lvs.data();
+    if (_openable.empty() || before(&lv, first) ||
+        before(first + (_openable.size() - 1), &lv)) {
+        return false;
+    }
+    return _openable[static_cast<size_t>(&lv - first)];
 }
 
 bool

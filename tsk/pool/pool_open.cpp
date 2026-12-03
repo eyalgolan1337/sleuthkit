@@ -89,7 +89,8 @@ const TSK_POOL_INFO *tsk_pool_open(int num_vols,
   }
 
   return tsk_pool_open_img(num_vols, imgs.get(), offsets.get(), type);
-} catch (const std::bad_alloc &) {
+} catch (const std::exception &) {
+  // out of memory
   tsk_error_reset();
   tsk_error_set_errno(TSK_ERR_POOL_ARG);
   return nullptr;
@@ -199,6 +200,11 @@ const TSK_POOL_INFO *tsk_pool_open_img(int num_imgs, TSK_IMG_INFO *const imgs[],
   tsk_error_reset();
   tsk_error_set_errno(TSK_ERR_POOL_ARG);
   tsk_error_set_errstr("tsk_pool_open_img: out of memory");
+  return nullptr;
+} catch (const std::exception &) {
+  // a number of images that no vector holds
+  tsk_error_reset();
+  tsk_error_set_errno(TSK_ERR_POOL_ARG);
   return nullptr;
 }
 // clang-format on

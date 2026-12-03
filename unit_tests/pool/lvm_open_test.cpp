@@ -751,9 +751,23 @@ class LvmOpenTest : public CppUnit::TestFixture {
             {"volume size overflows", "extent_count = 8",
                 "extent_count = 18446744073709551615"},
         };
+        // Up to "volume is not a section" the text is no volume group's.
+        // From "no segment_count" on it is the one volume's section that
+        // is not a volume's (#71): the volume is listed, with no segments.
+        bool volume_only = false;
         for (const auto &c : cases) {
-            CPPUNIT_ASSERT_MESSAGE(
-                c.what, !opens_with_text(c.what, replaced(text, c.from, c.to)));
+            volume_only =
+                volume_only || std::string(c.what) == "no segment_count";
+            int flags = -1;
+            int volumes = -1;
+            const bool opens = opens_with_text(
+                c.what, replaced(text, c.from, c.to), &flags, &volumes);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(c.what, volume_only, opens);
+            if (opens) {
+                CPPUNIT_ASSERT_EQUAL_MESSAGE(c.what, 1, volumes);
+                CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                    c.what, int(TSK_POOL_VOLUME_FLAG_NOT_OPENABLE), flags);
+            }
         }
     }
 

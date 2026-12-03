@@ -93,7 +93,10 @@ bool lvm2_read_metadata_text(TSK_IMG_INFO *img, TSK_OFF_T offset,
     const LVM2Area &area, std::string &text);
 
 /**
- * Parses text metadata into the volume group it describes.
+ * Parses text metadata into the volume group it describes. A logical
+ * volume whose section does not describe one (no identifier, counts that
+ * its segments or stripes do not bear out, a size past 64 bits) is listed
+ * with no segments.
  * @returns false if the text is not the metadata of a volume group, or has
  * more sections, assignments and values than are kept (2^20)
  */

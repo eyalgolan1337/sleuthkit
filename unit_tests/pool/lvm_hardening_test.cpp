@@ -20,6 +20,7 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <climits>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -286,6 +287,8 @@ class LvmHardeningTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(segments_that_overlap);
     CPPUNIT_TEST(segments_that_do_not_cover_the_volume);
     CPPUNIT_TEST(names_and_identifiers_used_twice);
+    CPPUNIT_TEST(damaged_volume_leaves_the_others);
+    CPPUNIT_TEST(number_of_members_that_is_none);
     CPPUNIT_TEST(metadata_text_changed_at_random);
     CPPUNIT_TEST(label_and_header_changed_at_random);
     CPPUNIT_TEST(allocation_that_fails_in_an_open);
@@ -341,9 +344,9 @@ class LvmHardeningTest : public CppUnit::TestFixture {
     {
         const std::string base = small_pv(wrapped_text());
         CPPUNIT_ASSERT(open_pv("control", base).opened);
-        const auto with_label = [&base](size_t at, unsigned bytes, uint64_t v) {
+        const auto with_label = [&base](size_t at, size_t bytes, uint64_t v) {
             std::string image = base;
-            for (unsigned i = 0; i < bytes; ++i) {
+            for (size_t i = 0; i < bytes; ++i) {
                 image[at + i] = static_cast<char>(v >> (8 * i));
             }
             fix_label_crc(image);
@@ -405,10 +408,9 @@ class LvmHardeningTest : public CppUnit::TestFixture {
     {
         const std::string text = wrapped_text();
         const std::string base = small_pv(text);
-        const auto with_header = [&base](
-                                     size_t at, unsigned bytes, uint64_t v) {
+        const auto with_header = [&base](size_t at, size_t bytes, uint64_t v) {
             std::string image = base;
-            for (unsigned i = 0; i < bytes; ++i) {
+            for (size_t i = 0; i < bytes; ++i) {
                 image[MDA + at + i] = static_cast<char>(v >> (8 * i));
             }
             fix_header_crc(image);
@@ -418,7 +420,7 @@ class LvmHardeningTest : public CppUnit::TestFixture {
         const struct {
             const char *what;
             size_t at;
-            unsigned bytes;
+            size_t bytes;
             uint64_t value;
             bool opens;
         } cases[] = {
@@ -579,6 +581,7 @@ class LvmHardeningTest : public CppUnit::TestFixture {
         // One volume of 50000 segments, each one extent, back to front.
         const unsigned parts = 50000;
         std::vector<std::string> segments;
+        segments.reserve(parts);
         for (unsigned i = 0; i < parts; ++i) {
             segments.push_back(segment(i + 1, i, 1, {{"pv0", parts - 1 - i}}));
         }
@@ -610,16 +613,8 @@ class LvmHardeningTest : public CppUnit::TestFixture {
             const char *from;
             const char *to;
         } no_pool[] = {
-            {"stripes", "stripe_count = 1", "stripe_count = 4294967297"},
-            {"more stripes", "stripe_count = 1",
-                "stripe_count = 18446744073709551615"},
-            {"segments", "segment_count = 1", "segment_count = 4294967297"},
-            {"more segments", "segment_count = 1",
-                "segment_count = 18446744073709551615"},
             {"extents of the physical volume", "pe_count = 8",
                 "pe_count = 18446744073709551615"},
-            {"extents of the volume", "extent_count = 8",
-                "extent_count = 18446744073709551615"},
             {"extent size", "extent_size = 2048",
                 "extent_size = 18446744073709551615"},
         };
@@ -632,6 +627,16 @@ class LvmHardeningTest : public CppUnit::TestFixture {
             const char *from;
             const char *to;
         } flagged[] = {
+            // A volume that its own section does not describe is listed
+            // with no segments.
+            {"stripes", "stripe_count = 1", "stripe_count = 4294967297"},
+            {"more stripes", "stripe_count = 1",
+                "stripe_count = 18446744073709551615"},
+            {"segments", "segment_count = 1", "segment_count = 4294967297"},
+            {"more segments", "segment_count = 1",
+                "segment_count = 18446744073709551615"},
+            {"extents of the volume", "extent_count = 8",
+                "extent_count = 18446744073709551615"},
             {"first extent of the area", "\"pv0\", 0",
                 "\"pv0\", 18446744073709551615"},
             {"stripe size", "stripe_count = 1",
@@ -860,6 +865,79 @@ class LvmHardeningTest : public CppUnit::TestFixture {
                                lvs)) == std::vector<int>({0, 0, no}));
     }
 
+    // A volume whose section is not a volume's (no identifier, a segment
+    // missing or without its fields, counts that are not borne out, a size
+    // past 64 bits) is listed and flagged, with no size; the volumes
+    // around it are read as before.
+    void damaged_volume_leaves_the_others()
+    {
+        const std::string good = vg_on_pv0(linear_lv("a", 1, 0, 2) +
+            linear_lv("b", 2, 2, 2) + linear_lv("c", 3, 4, 2));
+        const std::string b = linear_lv("b", 2, 2, 2);
+        const struct {
+            const char *what;
+            const char *from;
+            const char *to;
+        } cases[] = {
+            {"no identifier", "id = \"", "idx = \""},
+            {"no segment_count", "segment_count = 1", "segments = 1"},
+            {"a segment too few", "segment_count = 1", "segment_count = 2"},
+            {"no extent_count", "extent_count = 2", "extents = 2"},
+            {"no type", "type = \"striped\"", "kind = \"striped\""},
+            {"a stripe too few", "stripe_count = 1", "stripe_count = 2"},
+            {"an area with no extent", "\"pv0\", 2", "\"pv0\""},
+            {"a size past 64 bits", "extent_count = 2",
+                "extent_count = 18446744073709551615"},
+            {"status is a number",
+                "status = [\"READ\", \"WRITE\", "
+                "\"VISIBLE\"]",
+                "status = 7\nsegment_count = 9"},
+        };
+        for (const auto &c : cases) {
+            const Opened o =
+                open_text(c.what, replaced(good, b, replaced(b, c.from, c.to)));
+            CPPUNIT_ASSERT_MESSAGE(c.what, o.opened);
+            CPPUNIT_ASSERT_MESSAGE(
+                c.what, o.names == std::vector<std::string>({"a", "b", "c"}));
+            const int hidden = std::string(c.what) == "status is a number"
+                ? int(TSK_POOL_VOLUME_FLAG_HIDDEN)
+                : 0;
+            CPPUNIT_ASSERT_MESSAGE(c.what,
+                o.flags == std::vector<int>({0, NOT_OPENABLE | hidden, 0}));
+        }
+        // What is in the place of a volume and is no section is not a list
+        // of volumes at all.
+        CPPUNIT_ASSERT(
+            !open_text("no section", replaced(good, "b {", "b = 1\nbb {"))
+                .opened);
+    }
+
+    // tsk_pool_open_img with no members, or fewer: NULL with a TSK error.
+    void number_of_members_that_is_none()
+    {
+        const ImgPtr img = open_path(pooltest::data_path("lvm/wrapped.img"));
+        TSK_IMG_INFO *const imgs[] = {img.get()};
+        const TSK_OFF_T offsets[] = {0};
+        for (const int count : {0, -1, -1000000, INT_MIN}) {
+            for (const TSK_POOL_TYPE_ENUM type :
+                {TSK_POOL_TYPE_LVM, TSK_POOL_TYPE_DETECT}) {
+                tsk_error_reset();
+                const TSK_POOL_INFO *pool = nullptr;
+                bool threw = false;
+                try {
+                    pool = tsk_pool_open_img(count, imgs, offsets, type);
+                }
+                catch (...) {
+                    threw = true;
+                }
+                const std::string what = std::to_string(count);
+                CPPUNIT_ASSERT_MESSAGE(what, !threw);
+                CPPUNIT_ASSERT_MESSAGE(what, pool == nullptr);
+                CPPUNIT_ASSERT_MESSAGE(what, last_errno() != 0);
+            }
+        }
+    }
+
     // The metadata text with characters replaced, pieces removed, repeated
     // and moved, numbers made huge: whatever comes of it is no pool or a
     // pool that can be used.
@@ -986,6 +1064,9 @@ class LvmHardeningTest : public CppUnit::TestFixture {
         const TSK_OFF_T offset = static_cast<TSK_OFF_T>(rec.pvs[0].offset);
         TSK_VS_INFO *const vs = tsk_vs_open(img.get(), 0, TSK_VS_TYPE_DETECT);
         CPPUNIT_ASSERT(vs != nullptr);
+        if (vs == nullptr) {
+            return;
+        }
         const TSK_VS_PART_INFO *part = vs->part_list;
         while (part != nullptr &&
             static_cast<TSK_OFF_T>(part->start * vs->block_size) != offset) {

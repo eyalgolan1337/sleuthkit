@@ -99,6 +99,7 @@ inline std::string
 dos_disk(const std::vector<std::pair<std::string, uint64_t>> &partitions)
 {
     std::vector<std::pair<std::string, uint64_t>> contents;
+    contents.reserve(partitions.size());
     for (const auto &partition : partitions) {
         contents.emplace_back(
             read_file(data_path(partition.first)), partition.second);
