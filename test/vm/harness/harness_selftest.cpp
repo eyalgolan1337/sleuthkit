@@ -61,6 +61,7 @@ class HarnessArgsTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(split_image_segments);
     CPPUNIT_TEST(pool_volume_of_partitions);
     CPPUNIT_TEST(pool_volume_of_offsets);
+    CPPUNIT_TEST(auto_walk);
     CPPUNIT_TEST(help);
     CPPUNIT_TEST(bad_usage);
     CPPUNIT_TEST_SUITE_END();
@@ -151,6 +152,21 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT((o.offsets == std::vector<uint64_t>{0, 2097152}));
     }
 
+    // A TskAuto walk of the whole image (#68), for the file system in one
+    // pool volume.
+    void auto_walk()
+    {
+        HarnessOptions o;
+        bool help = false;
+        std::string error;
+        CPPUNIT_ASSERT(!o.auto_walk);
+        CPPUNIT_ASSERT(parse_harness_args(
+            {"--auto", "--pool-volume", "2", "d.vmdk"}, o, help, error));
+        CPPUNIT_ASSERT(o.auto_walk);
+        CPPUNIT_ASSERT_EQUAL(uint64_t(2), o.pool_volume);
+        CPPUNIT_ASSERT(o.offsets.empty() && o.partitions.empty());
+    }
+
     void split_image_segments()
     {
         HarnessOptions o;
@@ -187,6 +203,12 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(fails({"--offset", "0", "--offset", "512", "d"}));
         CPPUNIT_ASSERT(fails({"--partition", "1", "--offset", "0",
             "--pool-volume", "1", "d.img"}));
+        // --auto walks the whole image: one pool volume, no place.
+        CPPUNIT_ASSERT(fails({"--auto", "d.img"}));
+        CPPUNIT_ASSERT(fails(
+            {"--auto", "--partition", "1", "--pool-volume", "1", "d.img"}));
+        CPPUNIT_ASSERT(
+            fails({"--auto", "--offset", "0", "--pool-volume", "1", "d.img"}));
         CPPUNIT_ASSERT(fails({"--bogus", "d.img"}));
         CPPUNIT_ASSERT(fails({"-o"}));
     }
@@ -295,6 +317,7 @@ class HarnessErrorTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(offset_past_the_end);
     CPPUNIT_TEST(no_pool);
     CPPUNIT_TEST(no_pool_in_two_members);
+    CPPUNIT_TEST(auto_walk_finds_no_pool_volume);
     CPPUNIT_TEST(cli_writes_the_output_file);
     CPPUNIT_TEST_SUITE_END();
 
@@ -389,6 +412,20 @@ class HarnessErrorTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT_MESSAGE(err.str(),
             err.str().find("pool volume 2, members at bytes 0, 524288") !=
                 std::string::npos);
+    }
+
+    // A TskAuto walk that reaches no file system in the pool volume:
+    // auto-volume.
+    void auto_walk_finds_no_pool_volume()
+    {
+        HarnessOptions o;
+        o.images = {m_zeros};
+        o.auto_walk = true;
+        o.pool_volume = 1;
+        Manifest m = run(o, HARNESS_INCOMPLETE);
+        CPPUNIT_ASSERT_EQUAL(std::string("auto-volume"), m.error_code);
+        CPPUNIT_ASSERT(!m.error_detail.empty());
+        CPPUNIT_ASSERT(m.entries.empty());
     }
 
     void cli_writes_the_output_file()

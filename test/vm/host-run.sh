@@ -5,6 +5,7 @@
 # mounted read-only:
 #
 #   test/vm/host-run.sh [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh --auto --pool-volume N OUT - IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --tools GT-DIR [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --pstat OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #
@@ -16,7 +17,9 @@
 # (build/vm-tools/tsk-harness) on PARTITION of IMAGE, opened read-only, with
 # the Manifest in OUT. With --pool-volume (an LVM volume, #65), PARTITION is
 # the pool's members, comma-separated (1,2), and the harness reads pool
-# volume N (its --pool-volume, the fstools' -B).
+# volume N (its --pool-volume, the fstools' -B). With --auto (#68), the
+# harness walks the whole IMAGE with TskAuto instead and writes the file
+# system it finds in pool volume N (tsk-harness --auto); PARTITION is -.
 #
 # Exit status: the harness's (0 complete, 1 incomplete, 2 error), 3 if
 # something was writable, 127 if the harness isn't built.
@@ -38,8 +41,11 @@ set -uo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HARNESS=$REPO/build/vm-tools/tsk-harness
 
-gt_dir= pool_volume= pstat=
-if [[ ${1:-} == --tools ]]; then
+gt_dir= pool_volume= pstat= auto=
+if [[ ${1:-} == --auto ]]; then
+    auto=1
+    shift
+elif [[ ${1:-} == --tools ]]; then
     gt_dir=${2:-}
     shift 2
 elif [[ ${1:-} == --pstat ]]; then
@@ -51,17 +57,23 @@ if [[ ${1:-} == --pool-volume ]]; then
     shift 2
 fi
 if (($# < 3)); then
-    sed -n '2,35p' "$0" >&2
+    sed -n '2,39p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3
 shift 3
-# The harness's arguments for the partition(s): one --partition per member.
+# The harness's arguments for the partition(s): one --partition per member;
+# none for --auto, which walks the whole image.
 where=()
 IFS=, read -r -a members <<<"$partition"
-for m in "${members[@]}"; do
-    where+=(--partition "$m")
-done
+if [[ -n $auto ]]; then
+    [[ -n $pool_volume ]] || { echo "host-run.sh: --auto needs --pool-volume" >&2; exit 2; }
+    where+=(--auto)
+else
+    for m in "${members[@]}"; do
+        where+=(--partition "$m")
+    done
+fi
 [[ -z $pool_volume ]] || where+=(--pool-volume "$pool_volume")
 
 writable=0

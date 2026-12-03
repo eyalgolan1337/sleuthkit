@@ -1,16 +1,29 @@
 /*
- * TskAuto::findFilesInPool on pools it does not walk: an LVM pool, which it
- * reports as an unsupported pool type, and any pool the subclass skips or
- * stops at. In each case it closes the pool it opened; valgrind on test_pool
- * shows that (no read of the closed pool, nothing left allocated).
+ * TskAuto on pools (#68): the walk of an LVM physical volume's visible
+ * volumes, found on a whole disk and in a partition by findFilesInImg, with
+ * the subclass's filters, the volumes it cannot walk and the errors it
+ * registers; and pools the subclass skips or stops at (LVM, APFS), which
+ * findFilesInPool closes. valgrind on test_pool shows the closes (no read of
+ * a closed pool, nothing left allocated). And the validation setup's
+ * harness in its TskAuto mode (tsk-harness --auto) over every Fixture image,
+ * compared with the Manifests of the volumes it walks.
  */
+#include "changed_image.h"
+#include "compare.h"
+#include "harness.h"
+#include "lvm_fixture.h"
+#include "manifest.h"
 #include "pool_test_data.h"
 
 #include <tsk/libtsk.h>
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <fstream>
+#include <map>
 #include <memory>
+#include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -25,24 +38,100 @@ struct ImgCloser {
 using ImgPtr = std::unique_ptr<TSK_IMG_INFO, ImgCloser>;
 
 ImgPtr
-open_image(const std::string &name)
+open_path(const std::string &path)
 {
-    const std::string path = pooltest::data_path(name);
     const char *const paths[] = {path.c_str()};
     return ImgPtr(tsk_img_open_utf8(1, paths, TSK_IMG_TYPE_RAW, 0));
 }
 
-// Answers filterPool with a fixed value and counts what the walk reaches.
+ImgPtr
+open_image(const std::string &name)
+{
+    return open_path(pooltest::data_path(name));
+}
+
+using Paths = std::set<std::string>;
+
+// The paths of a Manifest in the test data directory, the root left out
+// (processFile is not called for it).
+Paths
+manifest_paths(const std::string &name)
+{
+    std::ifstream in(pooltest::data_path(name));
+    tskval::Manifest m;
+    std::string error;
+    const bool read = tskval::read_manifest(in, m, error);
+    CPPUNIT_ASSERT_MESSAGE(name + ": " + error, read);
+    Paths paths;
+    for (const tskval::Entry &e : m.entries) {
+        if (e.path != "/") {
+            paths.insert(e.path);
+        }
+    }
+    CPPUNIT_ASSERT_MESSAGE(name, !paths.empty());
+    return paths;
+}
+
+// Answers filterPool with a fixed value and filterPoolVol with CONT, or with
+// a given answer for one volume index, and records what the walk reaches:
+// the volumes passed to filterPoolVol, and per volume index the paths of the
+// allocated names passed to processFile (TSK's virtual entries and . and ..
+// left out, as the harness does).
 class PoolWalker : public TskAuto {
   public:
-    explicit PoolWalker(TSK_FILTER_ENUM pool_answer)
+    explicit PoolWalker(TSK_FILTER_ENUM pool_answer = TSK_FILTER_CONT)
         : m_pool_answer(pool_answer)
-    {}
+    {
+        setFileFilterFlags(TSK_FS_DIR_WALK_FLAG_ALLOC);
+    }
+
+    void answer_volume(int index, TSK_FILTER_ENUM answer)
+    {
+        m_vol_index = index;
+        m_vol_answer = answer;
+    }
+
+    // processFile answers TSK_STOP for the first file, after asking every
+    // walk to stop (setStopProcessing) if `everything`.
+    void stop_at_first_file(bool everything)
+    {
+        m_stop_at_file = true;
+        m_stop_everything = everything;
+    }
+
+    // handleError asks every walk to stop (setStopProcessing).
+    void stop_on_error()
+    {
+        m_stop_on_error = true;
+    }
+
+    uint8_t handleError() override
+    {
+        if (m_stop_on_error) {
+            setStopProcessing();
+        }
+        return 0;
+    }
 
     TSK_RETVAL_ENUM
-    processFile(TSK_FS_FILE *, const char *) override
+    processFile(TSK_FS_FILE *file, const char *path) override
     {
         ++files;
+        if (m_stop_at_file && file_systems.size() == 1 && files == 1) {
+            if (m_stop_everything) {
+                setStopProcessing();
+            }
+            return TSK_STOP;
+        }
+        const TSK_FS_NAME *name = file->name;
+        if (name == nullptr || name->name == nullptr ||
+            TSK_FS_ISDOT(name->name) ||
+            name->meta_addr == TSK_FS_ORPHANDIR_INUM(file->fs_info) ||
+            name->type == TSK_FS_NAME_TYPE_VIRT ||
+            name->type == TSK_FS_NAME_TYPE_VIRT_DIR) {
+            return TSK_OK;
+        }
+        paths[current].insert("/" + std::string(path) + name->name);
         return TSK_OK;
     }
 
@@ -55,68 +144,480 @@ class PoolWalker : public TskAuto {
     }
 
     TSK_FILTER_ENUM
-    filterPoolVol(const TSK_POOL_VOLUME_INFO *) override
+    filterPoolVol(const TSK_POOL_VOLUME_INFO *vol) override
     {
-        ++volumes;
+        current = static_cast<int>(vol->index);
+        volumes.push_back(current);
+        return current == m_vol_index ? m_vol_answer : TSK_FILTER_CONT;
+    }
+
+    TSK_FILTER_ENUM
+    filterFs(TSK_FS_INFO *) override
+    {
+        file_systems.push_back(current);
         return TSK_FILTER_CONT;
     }
 
     unsigned files = 0;
     unsigned pools = 0;
-    unsigned volumes = 0;
     TSK_POOL_TYPE_ENUM pool_type = TSK_POOL_TYPE_UNSUPP;
+    int current = -1; // the volume index last passed to filterPoolVol
+    std::vector<int> volumes;
+    std::vector<int> file_systems;
+    std::map<int, Paths> paths;
 
   private:
     TSK_FILTER_ENUM m_pool_answer;
+    int m_vol_index = -1;
+    TSK_FILTER_ENUM m_vol_answer = TSK_FILTER_CONT;
+    bool m_stop_at_file = false;
+    bool m_stop_everything = false;
+    bool m_stop_on_error = false;
 };
+
+// Opens the image for the walker.
+void
+attach(PoolWalker &walker, const ImgPtr &img, const std::string &what)
+{
+    CPPUNIT_ASSERT_MESSAGE(what, img != nullptr);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        what, static_cast<uint8_t>(0), walker.openImageHandle(img.get()));
+}
+
+// Checks one registered error: its TSK error code and second message.
+void
+check_error(const TskAuto::error_record &rec, int code, const std::string &msg2)
+{
+    CPPUNIT_ASSERT_EQUAL(code, rec.code);
+    CPPUNIT_ASSERT_EQUAL(msg2, rec.msg2);
+}
+
+std::string
+errors_text(PoolWalker &walker)
+{
+    std::string text;
+    for (TskAuto::error_record rec : walker.getErrorList()) {
+        text += TskAuto::errorRecordToString(rec) + "\n";
+    }
+    return text;
+}
+
+// The differences from a volume's Manifest that a walk tolerates, as in
+// lvm_read_test.cpp: the XFS Fixture image v5's crtime of 0 (#50).
+const char KNOWN_FAILURES[] =
+    "unit single-xfs /times/epoch crtime crtime 0 reads as none (#50)\n";
+
+// Runs the harness's TskAuto walk of a whole image for one pool volume.
+int
+run_auto_harness(const std::string &image, uint64_t pool_volume,
+    tskval::Manifest &walk, std::string &err_text)
+{
+    tskval::HarnessOptions opts;
+    opts.images.push_back(image);
+    opts.auto_walk = true;
+    opts.pool_volume = pool_volume;
+    std::stringstream out;
+    std::ostringstream err;
+    const int rc = tskval::run_harness(opts, out, err);
+    err_text = err.str();
+    std::string error;
+    const bool read = tskval::read_manifest(out, walk, error);
+    CPPUNIT_ASSERT_MESSAGE(image + ": " + error, read);
+    return rc;
+}
 
 } // namespace
 
 class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST_SUITE(AutoPoolTest);
-    CPPUNIT_TEST(lvm_pool_is_an_unsupported_type);
+    CPPUNIT_TEST(whole_disk_walks_every_volume);
+    CPPUNIT_TEST(physical_volume_in_a_partition);
+    CPPUNIT_TEST(hidden_volumes_are_not_walked);
+    CPPUNIT_TEST(volume_on_a_missing_member_is_one_error);
+    CPPUNIT_TEST(walk_goes_on_after_volumes_it_cannot_open);
+    CPPUNIT_TEST(volume_without_a_file_system_is_one_error);
+    CPPUNIT_TEST(skipped_volume);
+    CPPUNIT_TEST(skipped_volume_that_cannot_be_opened);
+    CPPUNIT_TEST(stop_at_a_volume);
+    CPPUNIT_TEST(stop_in_process_file);
+    CPPUNIT_TEST(stop_processing_in_process_file);
+    CPPUNIT_TEST(stop_processing_on_an_error);
+    CPPUNIT_TEST(stop_processing_on_a_volume_without_a_file_system);
+    CPPUNIT_TEST(apfs_container_walked_as_before);
+    CPPUNIT_TEST(harness_auto_walk_matches_each_manifest);
+    CPPUNIT_TEST(harness_auto_walk_of_a_volume_it_cannot_open);
     CPPUNIT_TEST(skipped_pool);
     CPPUNIT_TEST(stop_at_the_pool);
     CPPUNIT_TEST_SUITE_END();
 
   public:
-    void lvm_pool_is_an_unsupported_type()
+    // A physical volume on a whole disk (no volume system): findFilesInImg
+    // finds the pool and walks the file system of each volume, XFS and ext4,
+    // with no error.
+    void whole_disk_walks_every_volume()
     {
+        PoolWalker walker;
         const ImgPtr img = open_image("lvm/single.img");
-        CPPUNIT_ASSERT(img != nullptr);
-        PoolWalker walker(TSK_FILTER_CONT);
-        CPPUNIT_ASSERT_EQUAL(
-            static_cast<uint8_t>(0), walker.openImageHandle(img.get()));
+        attach(walker, img, "single");
 
-        CPPUNIT_ASSERT_EQUAL(
-            static_cast<uint8_t>(TSK_ERR), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(errors_text(walker),
+            static_cast<uint8_t>(0), walker.findFilesInImg());
         CPPUNIT_ASSERT_EQUAL(1u, walker.pools);
         CPPUNIT_ASSERT_EQUAL(TSK_POOL_TYPE_LVM, walker.pool_type);
-        CPPUNIT_ASSERT_EQUAL(0u, walker.volumes);
-        CPPUNIT_ASSERT_EQUAL(0u, walker.files);
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.paths[0] == manifest_paths("xfs/v5.manifest"));
+        CPPUNIT_ASSERT(
+            walker.paths[1] == manifest_paths("lvm/single-ext4.manifest"));
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // A physical volume in a GPT partition at 2 MiB: findFilesInImg walks
+    // the volume system, finds the pool in the partition and walks its
+    // volume; the unallocated areas around it are no error.
+    void physical_volume_in_a_partition()
+    {
+        PoolWalker walker;
+        const ImgPtr img = open_image("lvm/partition.img");
+        attach(walker, img, "partition");
+
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(errors_text(walker),
+            static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT_EQUAL(1u, walker.pools);
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+        CPPUNIT_ASSERT(
+            walker.paths[0] == manifest_paths("lvm/partition-inpart.manifest"));
+    }
+
+    // hidden: the visible volumes are data, the thin pool and the thin
+    // volume; the hidden ones (lvol0_pmspare, pool_tmeta, pool_tdata) are
+    // neither filtered nor walked. The thin pool and the thin volume cannot
+    // be opened: one error each (the pool image's TSK_ERR_POOL_GENPOOL, with
+    // the volume's -B number), and data is walked.
+    void hidden_volumes_are_not_walked()
+    {
+        PoolWalker walker;
+        const ImgPtr img = open_image("lvm/hidden.img");
+        attach(walker, img, "hidden");
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(1), walker.findFilesInImg());
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1, 2}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+        CPPUNIT_ASSERT(
+            walker.paths[0] == manifest_paths("lvm/hidden-data.manifest"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), walker.paths.size());
 
         const std::vector<TskAuto::error_record> errors = walker.getErrorList();
-        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), errors.size());
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<size_t>(2), errors.size());
+        check_error(errors[0], TSK_ERR_POOL_GENPOOL, "Block: 2");
+        check_error(errors[1], TSK_ERR_POOL_GENPOOL, "Block: 3");
+    }
+
+    // nomda-pv0 alone: onpv0 is walked; onpv1 lies on the missing member
+    // and is one error.
+    void volume_on_a_missing_member_is_one_error()
+    {
+        PoolWalker walker;
+        const ImgPtr img = open_image("lvm/nomda-pv0.img");
+        attach(walker, img, "nomda-pv0");
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(1), walker.findFilesInImg());
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+        CPPUNIT_ASSERT(
+            walker.paths[0] == manifest_paths("lvm/nomda-onpv0.manifest"));
+
+        const std::vector<TskAuto::error_record> errors = walker.getErrorList();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<size_t>(1), errors.size());
+        check_error(errors[0], TSK_ERR_POOL_GENPOOL, "Block: 2");
+    }
+
+    // spanning-pv1 alone: onpv0 and span come first and cannot be opened
+    // from it; onpv1, after them, is still walked.
+    void walk_goes_on_after_volumes_it_cannot_open()
+    {
+        PoolWalker walker;
+        const ImgPtr img = open_image("lvm/spanning-pv1.img");
+        attach(walker, img, "spanning-pv1");
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(1), walker.findFilesInImg());
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1, 2}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({2}));
+        CPPUNIT_ASSERT(
+            walker.paths[2] == manifest_paths("lvm/spanning-onpv1.manifest"));
+
+        const std::vector<TskAuto::error_record> errors = walker.getErrorList();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<size_t>(2), errors.size());
+        check_error(errors[0], TSK_ERR_POOL_GENPOOL, "Block: 1");
+        check_error(errors[1], TSK_ERR_POOL_GENPOOL, "Block: 2");
+    }
+
+    // A copy of stale whose first volume (extent 0 of pv0, at 1 MiB) has
+    // its first 64 KiB zeroed, so it holds no file system (as a swap volume
+    // holds none TSK walks): one error (the file system open's), and the
+    // second volume is still walked.
+    void volume_without_a_file_system_is_one_error()
+    {
+        std::string content =
+            pooltest::read_file(pooltest::data_path("lvm/stale.img"));
+        content.replace(1024 * 1024, 64 * 1024, 64 * 1024, '\0');
+        const pooltest::ChangedImage changed("nofs-stale.img", content);
+
+        PoolWalker walker;
+        const ImgPtr img = open_path(changed.path());
+        attach(walker, img, "nofs-stale");
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(1), walker.findFilesInImg());
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({1}));
+        CPPUNIT_ASSERT(
+            walker.paths[1] == manifest_paths("lvm/stale-second.manifest"));
+
+        const std::vector<TskAuto::error_record> errors = walker.getErrorList();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<size_t>(1), errors.size());
+        check_error(errors[0], TSK_ERR_FS_UNKTYPE, "Block: 1");
+    }
+
+    // filterPoolVol SKIP for the XFS volume of single: only ext4 is walked.
+    void skipped_volume()
+    {
+        PoolWalker walker;
+        walker.answer_volume(0, TSK_FILTER_SKIP);
+        const ImgPtr img = open_image("lvm/single.img");
+        attach(walker, img, "single");
+
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(errors_text(walker),
+            static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({1}));
+        CPPUNIT_ASSERT(
+            walker.paths[1] == manifest_paths("lvm/single-ext4.manifest"));
+        CPPUNIT_ASSERT_EQUAL(static_cast<size_t>(1), walker.paths.size());
+    }
+
+    // A skipped volume is not opened, so one that cannot be is no error.
+    void skipped_volume_that_cannot_be_opened()
+    {
+        PoolWalker walker;
+        walker.answer_volume(1, TSK_FILTER_SKIP);
+        const ImgPtr img = open_image("lvm/nomda-pv0.img");
+        attach(walker, img, "nomda-pv0");
+
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(errors_text(walker),
+            static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+    }
+
+    // filterPoolVol STOP for the first volume of single: nothing is walked,
+    // the next volume is not filtered, findFilesInPool returns TSK_STOP.
+    void stop_at_a_volume()
+    {
+        PoolWalker walker;
+        walker.answer_volume(0, TSK_FILTER_STOP);
+        const ImgPtr img = open_image("lvm/single.img");
+        attach(walker, img, "single");
+
         CPPUNIT_ASSERT_EQUAL(
-            static_cast<int>(TSK_ERR_POOL_UNSUPTYPE), errors[0].code);
+            static_cast<uint8_t>(TSK_STOP), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0}));
+        CPPUNIT_ASSERT(walker.file_systems.empty());
+        CPPUNIT_ASSERT_EQUAL(0u, walker.files);
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // processFile answers TSK_STOP for the first file of single's first
+    // volume: as for partitions, that ends the walk of that file system
+    // only, and the next volume is walked.
+    void stop_in_process_file()
+    {
+        PoolWalker walker;
+        walker.stop_at_first_file(false);
+        const ImgPtr img = open_image("lvm/single.img");
+        attach(walker, img, "single");
+
         CPPUNIT_ASSERT_EQUAL(
-            std::to_string(static_cast<int>(TSK_POOL_TYPE_LVM)),
-            errors[0].msg1);
+            static_cast<uint8_t>(TSK_OK), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.paths[0].empty());
+        CPPUNIT_ASSERT(
+            walker.paths[1] == manifest_paths("lvm/single-ext4.manifest"));
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // processFile calls setStopProcessing and answers TSK_STOP for the
+    // first file: the walk of single ends there; the second volume is not
+    // filtered, and findFilesInPool returns TSK_STOP.
+    void stop_processing_in_process_file()
+    {
+        PoolWalker walker;
+        walker.stop_at_first_file(true);
+        const ImgPtr img = open_image("lvm/single.img");
+        attach(walker, img, "single");
+
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(TSK_STOP), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+        CPPUNIT_ASSERT_EQUAL(1u, walker.files);
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // handleError calls setStopProcessing: on hidden, data is walked, the
+    // thin pool cannot be opened and its error stops the walk there; the
+    // thin volume is not filtered, and findFilesInPool returns TSK_STOP.
+    void stop_processing_on_an_error()
+    {
+        PoolWalker walker;
+        walker.stop_on_error();
+        const ImgPtr img = open_image("lvm/hidden.img");
+        attach(walker, img, "hidden");
+
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(TSK_STOP), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0, 1}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<size_t>(1), walker.getErrorList().size());
+    }
+
+    // The same when the error is a volume without a file system (the
+    // changed copy of stale): its error stops the walk before the second.
+    void stop_processing_on_a_volume_without_a_file_system()
+    {
+        std::string content =
+            pooltest::read_file(pooltest::data_path("lvm/stale.img"));
+        content.replace(1024 * 1024, 64 * 1024, 64 * 1024, '\0');
+        const pooltest::ChangedImage changed("nofs-stop-stale.img", content);
+
+        PoolWalker walker;
+        walker.stop_on_error();
+        const ImgPtr img = open_path(changed.path());
+        attach(walker, img, "nofs-stop-stale");
+
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(TSK_STOP), walker.findFilesInPool(0));
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0}));
+        CPPUNIT_ASSERT(walker.file_systems.empty());
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<size_t>(1), walker.getErrorList().size());
+    }
+
+    // The APFS container (one empty volume) is walked as before: its volume
+    // is filtered and its file system opened, with no error.
+    void apfs_container_walked_as_before()
+    {
+        PoolWalker walker;
+        const ImgPtr img = open_image("apfs/container.img");
+        attach(walker, img, "container");
+
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(errors_text(walker),
+            static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT_EQUAL(TSK_POOL_TYPE_APFS, walker.pool_type);
+        CPPUNIT_ASSERT(walker.volumes == std::vector<int>({0}));
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
+    }
+
+    // tsk-harness --auto over each Fixture image, for each visible linear
+    // volume with a Manifest that lies on a physical volume with a metadata
+    // area in that image: TskAuto walks the whole image and the file system
+    // it finds in that volume matches the Manifest under the Strict rules.
+    void harness_auto_walk_matches_each_manifest()
+    {
+        unsigned walked = 0;
+        size_t known_seen = 0;
+        for (const std::string &name : pooltest::lvm_fixture_names()) {
+            pooltest::FixtureRecord rec;
+            std::string error;
+            const bool read = pooltest::read_fixture_record(
+                pooltest::data_path("lvm/" + name + ".volumes"), rec, error);
+            const std::string name_ = name + ": ";
+            CPPUNIT_ASSERT_MESSAGE(name_ + error, read);
+            for (const pooltest::FixturePv &pv : rec.pvs) {
+                for (const pooltest::FixtureLv &lv : rec.lvs) {
+                    if (!pv.has_mda || !lv.visible || lv.type != "linear" ||
+                        lv.manifest.empty() ||
+                        pooltest::uses_another_pv(lv, pv.name)) {
+                        continue;
+                    }
+                    std::ostringstream label;
+                    label << name << "/" << pv.image << " " << lv.name
+                          << " (pool volume " << lv.index + 1 << ")";
+                    const std::string what = label.str();
+                    tskval::Manifest walk;
+                    std::string err;
+                    const int rc =
+                        run_auto_harness(pooltest::data_path("lvm/" + pv.image),
+                            lv.index + 1, walk, err);
+                    const std::string what_nl = what + "\n";
+                    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                        what_nl + err, int(tskval::HARNESS_OK), rc);
+
+                    tskval::Manifest expected;
+                    std::ifstream in(pooltest::data_path("lvm/" + lv.manifest));
+                    const bool parsed =
+                        tskval::read_manifest(in, expected, error);
+                    const std::string what_ = what + ": ";
+                    CPPUNIT_ASSERT_MESSAGE(what_ + error, parsed);
+                    tskval::CompareOptions options;
+                    options.mode = tskval::Mode::Strict;
+                    options.check = "unit";
+                    options.partition = name + "-" + lv.name;
+                    std::istringstream known(KNOWN_FAILURES);
+                    CPPUNIT_ASSERT_MESSAGE(error,
+                        tskval::read_known_failures(
+                            known, options.known_failures, error));
+                    const tskval::CompareResult result =
+                        tskval::compare_manifests(expected, walk, options);
+                    std::ostringstream report;
+                    tskval::write_report(report, result);
+                    CPPUNIT_ASSERT_MESSAGE(what + "\n" + report.str(),
+                        result.verdict() == tskval::Verdict::Pass);
+                    known_seen += result.known;
+                    ++walked;
+                }
+            }
+        }
+        // single 2 (xfs, ext4), segments 1, spanning 1 on each image,
+        // hidden 1, partition 1, nomda 1 (pv1 has no metadata area), wrapped
+        // 1, stale 2.
+        CPPUNIT_ASSERT_EQUAL(11u, walked);
+        CPPUNIT_ASSERT_EQUAL(size_t(1), known_seen);
+    }
+
+    // tsk-harness --auto for the thin pool of hidden: TskAuto cannot open
+    // it, so the Manifest is !error auto-volume, naming TskAuto's error.
+    void harness_auto_walk_of_a_volume_it_cannot_open()
+    {
+        tskval::Manifest walk;
+        std::string err;
+        const int rc = run_auto_harness(
+            pooltest::data_path("lvm/hidden.img"), 2, walk, err);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(err, int(tskval::HARNESS_INCOMPLETE), rc);
+        CPPUNIT_ASSERT(walk.has_error);
+        CPPUNIT_ASSERT_EQUAL(std::string("auto-volume"), walk.error_code);
+        CPPUNIT_ASSERT_MESSAGE(walk.error_detail,
+            walk.error_detail.find("Block: 2") != std::string::npos);
     }
 
     void skipped_pool()
     {
         for (const char *const name :
             {"lvm/single.img", "apfs/container.img"}) {
-            const ImgPtr img = open_image(name);
-            CPPUNIT_ASSERT_MESSAGE(name, img != nullptr);
             PoolWalker walker(TSK_FILTER_SKIP);
-            walker.openImageHandle(img.get());
+            const ImgPtr img = open_image(name);
+            attach(walker, img, name);
 
             CPPUNIT_ASSERT_EQUAL_MESSAGE(
                 name, static_cast<uint8_t>(TSK_OK), walker.findFilesInPool(0));
             CPPUNIT_ASSERT_EQUAL_MESSAGE(name, 1u, walker.pools);
-            CPPUNIT_ASSERT_EQUAL_MESSAGE(name, 0u, walker.volumes);
+            CPPUNIT_ASSERT_MESSAGE(name, walker.volumes.empty());
             CPPUNIT_ASSERT_MESSAGE(name, walker.getErrorList().empty());
         }
     }
@@ -125,15 +626,14 @@ class AutoPoolTest : public CppUnit::TestFixture {
     {
         for (const char *const name :
             {"lvm/single.img", "apfs/container.img"}) {
-            const ImgPtr img = open_image(name);
-            CPPUNIT_ASSERT_MESSAGE(name, img != nullptr);
             PoolWalker walker(TSK_FILTER_STOP);
-            walker.openImageHandle(img.get());
+            const ImgPtr img = open_image(name);
+            attach(walker, img, name);
 
             CPPUNIT_ASSERT_EQUAL_MESSAGE(name, static_cast<uint8_t>(TSK_STOP),
                 walker.findFilesInPool(0));
             CPPUNIT_ASSERT_EQUAL_MESSAGE(name, 1u, walker.pools);
-            CPPUNIT_ASSERT_EQUAL_MESSAGE(name, 0u, walker.volumes);
+            CPPUNIT_ASSERT_MESSAGE(name, walker.volumes.empty());
             CPPUNIT_ASSERT_MESSAGE(name, walker.getErrorList().empty());
         }
     }

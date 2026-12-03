@@ -21,6 +21,7 @@ namespace {
 const char USAGE[] =
     "Usage: tsk-harness [--partition N... | --offset BYTES...]\n"
     "                   [--pool-volume N] [-o FILE] IMAGE...\n"
+    "       tsk-harness --auto --pool-volume N [-o FILE] IMAGE...\n"
     "\n"
     "Writes a Manifest of the file system in a disk image (raw, .vmdk or any\n"
     "other format libtsk opens; several IMAGE arguments are the segments of\n"
@@ -39,6 +40,9 @@ const char USAGE[] =
     "                  numbered as the fstools' -B (pool volume index + 1);\n"
     "                  several --partition or --offset options are then the\n"
     "                  pool's members, in that order\n"
+    "  --auto          walk the whole image with TskAuto (volume systems,\n"
+    "                  pools and their volumes) and write the file system\n"
+    "                  it finds in pool volume N (--pool-volume)\n"
     "  -o FILE         write the Manifest to FILE instead of standard output\n"
     "  -h, --help      show this help\n";
 
@@ -147,6 +151,30 @@ struct FileCloser {
 };
 using FilePtr = std::unique_ptr<TSK_FS_FILE, FileCloser>;
 
+// Reads a regular file's content and computes its SHA-256.
+bool
+hash_content(TSK_FS_FILE *file, TSK_OFF_T size, std::string &hex)
+{
+    Sha256 h;
+    std::vector<char> buf(1 << 20);
+    TSK_OFF_T off = 0;
+    while (off < size) {
+        size_t want = buf.size();
+        if (static_cast<TSK_OFF_T>(want) > size - off) {
+            want = static_cast<size_t>(size - off);
+        }
+        ssize_t n = tsk_fs_file_read(
+            file, off, buf.data(), want, TSK_FS_FILE_READ_FLAG_NONE);
+        if (n <= 0) {
+            return false;
+        }
+        h.update(buf.data(), static_cast<size_t>(n));
+        off += n;
+    }
+    hex = h.hex_digest();
+    return true;
+}
+
 // Walks a file system from its root and writes one entry per allocated name.
 class Walker {
   public:
@@ -244,29 +272,6 @@ class Walker {
         }
     }
 
-    static bool hash_content(
-        TSK_FS_FILE *file, TSK_OFF_T size, std::string &hex)
-    {
-        Sha256 h;
-        std::vector<char> buf(1 << 20);
-        TSK_OFF_T off = 0;
-        while (off < size) {
-            size_t want = buf.size();
-            if (static_cast<TSK_OFF_T>(want) > size - off) {
-                want = static_cast<size_t>(size - off);
-            }
-            ssize_t n = tsk_fs_file_read(
-                file, off, buf.data(), want, TSK_FS_FILE_READ_FLAG_NONE);
-            if (n <= 0) {
-                return false;
-            }
-            h.update(buf.data(), static_cast<size_t>(n));
-            off += n;
-        }
-        hex = h.hex_digest();
-        return true;
-    }
-
     TSK_FS_INFO *m_fs;
     ManifestWriter &m_writer;
     std::ostream &m_err;
@@ -284,6 +289,172 @@ whole_run_error(std::ostream &out, std::ostream &err, const std::string &code,
     return HARNESS_INCOMPLETE;
 }
 
+// The TskAuto walk (--auto, #68): a TskAuto subclass that lets every
+// volume, pool and pool volume through and collects the entries of the file
+// system it finds in one pool volume (pool volume block N). Errors TskAuto
+// registers go to standard error; those registered while it walks that file
+// system make the run incomplete.
+class AutoWalker : public TskAuto {
+  public:
+    AutoWalker(TSK_DADDR_T block, std::ostream &err)
+        : m_block(block), m_err(err)
+    {
+        // Allocated names only, as the harness's own walk.
+        setFileFilterFlags(TSK_FS_DIR_WALK_FLAG_ALLOC);
+    }
+
+    TSK_FILTER_ENUM filterVol(const TSK_VS_PART_INFO *) override
+    {
+        leave_volume();
+        return TSK_FILTER_CONT;
+    }
+
+    TSK_FILTER_ENUM filterPool(const TSK_POOL_INFO *) override
+    {
+        leave_volume();
+        return TSK_FILTER_CONT;
+    }
+
+    TSK_FILTER_ENUM filterPoolVol(const TSK_POOL_VOLUME_INFO *vol) override
+    {
+        leave_volume();
+        m_in_volume = vol->block == m_block;
+        return TSK_FILTER_CONT;
+    }
+
+    TSK_FILTER_ENUM filterFs(TSK_FS_INFO *fs) override
+    {
+        if (!m_in_volume) {
+            return TSK_FILTER_CONT;
+        }
+        if (++m_found > 1) {
+            // Reported by result(); the first one is kept.
+            return TSK_FILTER_SKIP;
+        }
+        FilePtr root(tsk_fs_file_open_meta(fs, nullptr, fs->root_inum));
+        if (!root || root->meta == nullptr) {
+            m_root_error = tsk_error_text();
+            return TSK_FILTER_SKIP;
+        }
+        m_entries.push_back(entry_from_meta("/", *root->meta));
+        m_in_fs = true;
+        return TSK_FILTER_CONT;
+    }
+
+    TSK_RETVAL_ENUM processFile(TSK_FS_FILE *file, const char *dir) override
+    {
+        if (!m_in_fs) {
+            return TSK_OK;
+        }
+        const TSK_FS_NAME *name = file->name;
+        if (name == nullptr || name->name == nullptr ||
+            (name->flags & TSK_FS_NAME_FLAG_ALLOC) == 0 ||
+            TSK_FS_ISDOT(name->name) ||
+            name->meta_addr == TSK_FS_ORPHANDIR_INUM(file->fs_info) ||
+            name->type == TSK_FS_NAME_TYPE_VIRT ||
+            name->type == TSK_FS_NAME_TYPE_VIRT_DIR) {
+            return TSK_OK;
+        }
+        // TskAuto gives the parent directory's path without the leading
+        // slash, with a trailing one.
+        const std::string path =
+            "/" + std::string(dir != nullptr ? dir : "") + name->name;
+        if (file->meta == nullptr) {
+            problem(path, "no metadata (left out)");
+            return TSK_OK;
+        }
+        Entry e = entry_from_meta(path, *file->meta);
+        if (e.type == EntryType::File) {
+            e.has_sha256 = hash_content(file, file->meta->size, e.sha256);
+            if (!e.has_sha256) {
+                problem(path,
+                    "cannot read content (no SHA-256): " + tsk_error_text());
+            }
+        }
+        m_entries.push_back(e);
+        return TSK_OK;
+    }
+
+    uint8_t handleError() override
+    {
+        const std::vector<error_record> errors = getErrorList();
+        if (errors.empty()) {
+            return 0;
+        }
+        error_record rec = errors.back();
+        const std::string text = errorRecordToString(rec);
+        m_err << "tsk-harness: TskAuto: " << text << "\n";
+        if (m_in_fs) {
+            ++m_problems;
+        }
+        else if (m_in_volume) {
+            m_volume_errors += (m_volume_errors.empty() ? "" : "; ") + text;
+        }
+        return 0;
+    }
+
+    // Writes the Manifest, or an !error one if the pool volume held no file
+    // system TskAuto walked, or more than one.
+    int result(std::ostream &out, std::ostream &err) const
+    {
+        const std::string volume = "pool volume " + std::to_string(m_block);
+        if (m_found == 0) {
+            return whole_run_error(out, err, "auto-volume",
+                volume + ": no file system walked" +
+                    (m_volume_errors.empty() ? "" : ": " + m_volume_errors));
+        }
+        if (m_found > 1) {
+            return whole_run_error(out, err, "auto-volume",
+                volume + ": " + std::to_string(m_found) + " file systems");
+        }
+        if (!m_root_error.empty()) {
+            return whole_run_error(out, err, "root", m_root_error);
+        }
+        ManifestWriter writer(out);
+        for (const Entry &e : m_entries) {
+            writer.write(e);
+        }
+        return m_problems == 0 ? HARNESS_OK : HARNESS_INCOMPLETE;
+    }
+
+  private:
+    void leave_volume()
+    {
+        m_in_volume = false;
+        m_in_fs = false;
+    }
+
+    void problem(const std::string &path, const std::string &what)
+    {
+        ++m_problems;
+        m_err << "tsk-harness: " << encode_bytes(path) << ": " << what << "\n";
+    }
+
+    TSK_DADDR_T m_block;
+    std::ostream &m_err;
+    bool m_in_volume = false; // in pool volume m_block
+    bool m_in_fs = false;     // walking its file system
+    unsigned m_found = 0;     // file systems found in pool volume m_block
+    unsigned m_problems = 0;
+    std::string m_root_error;
+    std::string m_volume_errors; // registered in pool volume m_block
+    std::vector<Entry> m_entries;
+};
+
+int
+run_auto(TSK_IMG_INFO *img, const HarnessOptions &opts, std::ostream &out,
+    std::ostream &err)
+{
+    err << "tsk-harness: TskAuto walk of the whole image, pool volume "
+        << opts.pool_volume << "\n";
+    AutoWalker walker(static_cast<TSK_DADDR_T>(opts.pool_volume), err);
+    if (walker.openImageHandle(img) != 0) {
+        return whole_run_error(out, err, "img-open", tsk_error_text());
+    }
+    walker.findFilesInImg();
+    return walker.result(out, err);
+}
+
 } // namespace
 
 bool
@@ -297,6 +468,10 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
         if (a == "-h" || a == "--help") {
             help = true;
             return true;
+        }
+        if (a == "--auto") {
+            opts.auto_walk = true;
+            continue;
         }
         if (a == "-o" || a == "--offset" || a == "--partition" ||
             a == "--pool-volume") {
@@ -351,6 +526,13 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
                 "a pool: --pool-volume is missing";
         return false;
     }
+    if (opts.auto_walk &&
+        (opts.pool_volume == 0 || !opts.offsets.empty() ||
+            !opts.partitions.empty())) {
+        error = "--auto needs --pool-volume and walks the whole image: no "
+                "--partition or --offset";
+        return false;
+    }
     if (opts.images.empty()) {
         error = "missing IMAGE";
         return false;
@@ -398,6 +580,9 @@ run_harness(const HarnessOptions &opts, std::ostream &out, std::ostream &err)
         static_cast<int>(paths.size()), paths.data(), TSK_IMG_TYPE_DETECT, 0));
     if (!img) {
         return whole_run_error(out, err, "img-open", tsk_error_text());
+    }
+    if (opts.auto_walk) {
+        return run_auto(img.get(), opts, out, err);
     }
 
     std::unique_ptr<TSK_VS_INFO, VsCloser> vs;
