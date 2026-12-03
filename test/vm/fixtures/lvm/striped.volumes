@@ -1,11 +1,12 @@
 #tsk-lvm-fixture v1
-# LVM Fixture image striped: two stripes over two physical volumes: 64 KiB (the default) and 4 KiB (the smallest).
+# LVM Fixture image striped: two stripes over two physical volumes: 64 KiB (the default), 4 KiB (the smallest), and a volume whose linear segments enclose a striped one of 128 KiB whose first stripe is on pv1.
 # Written by test/vm/fixtures/lvm/lvm-fixtures.py; rebuild it rather than editing. Format: test/vm/README.md,
 # "LVM fixture images".
-vg	tsk_striped	ieTVzz-mhZk-b4Hh-BXR9-CK8d-qT0v-MouxcX	2048	24
-pv	pv0	striped-pv0.img	0	13631488	F54VgV-Folw-J5di-BUF6-MAYk-rxzC-a2Ga4n	12	mda
-pv	pv1	striped-pv1.img	0	13631488	PIk5Ex-sMpo-Zv18-XLbE-endI-BCnT-hsUTvo	12	mda
+vg	tsk_striped	ieTVzz-mhZk-b4Hh-BXR9-CK8d-qT0v-MouxcX	2048	40
+pv	pv0	striped-pv0.img	0	22020096	F54VgV-Folw-J5di-BUF6-MAYk-rxzC-a2Ga4n	20	mda
+pv	pv1	striped-pv1.img	0	22020096	PIk5Ex-sMpo-Zv18-XLbE-endI-BCnT-hsUTvo	20	mda
 lv	0	stripe64k	16777216	striped	visible	openable	13c3b40fcc8c675c07b44a2999ba9dae5e4635e50876812d4cef394fa74bf2db	striped-stripe64k.manifest	0+16:pv0@0/pv1@0~65536
 lv	1	stripe4k	8388608	striped	visible	openable	595298eac218e7ac54b74f7b776f16665bc7d11d6d2c2bad2a14180384b30abf	striped-stripe4k.manifest	0+8:pv0@8/pv1@8~4096
-image	striped-pv0.img	13631488	ae7d430153cfd8551d12d5d755ff8dd560de697eb2bd9c4d00a48e9ae0089387
-image	striped-pv1.img	13631488	51d1d84167352f99d296128ba111c74c36e01d86cf3da0c42650ebb425ef39c7
+lv	2	mixed	16777216	striped	visible	openable	46f9d050695af207705aa461eda9e92603b12397744bb49d3d605a511809e098	striped-mixed.manifest	0+4:pv0@12,4+8:pv1@12/pv0@16~131072,12+4:pv1@16
+image	striped-pv0.img	22020096	4205e1a4df4d5afea27164bb51bb961416b61dc206608cc9c6342adc30d590df
+image	striped-pv1.img	22020096	121c4739b9946b8ad4c948e11438a9de8c38eaef214fb32ad6fec7720752ffea

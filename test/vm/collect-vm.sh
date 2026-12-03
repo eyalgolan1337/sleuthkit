@@ -20,7 +20,9 @@
 # for gate 4 (README "Gate 4: Best-effort checks"): Ground truth, the
 # Guest-side run and the Host-side run, with no freeze and no cache flush.
 # After them, the pool volume list check (pstat on the volume group's first
-# physical volume, both sides, README "Gate 3: pool volume list") and the VM
+# physical volume, both sides, README "Gate 3: pool volume list"), with the
+# pool volume flags check (the harness's volume list of the pool of all its
+# physical volumes, README "Gate 3: pool volume flags") and the VM
 # cross-check of the LVM Fixture images (README "LVM fixture images"). Then
 # it stops the VM, unless --keep-running is given.
 #
@@ -542,8 +544,9 @@ for entry in "${STRICT_PARTITIONS[@]}"; do
 done
 
 # --- The pool volume list (gate 3, #66). ---
-# pstat_check: pstat on the volume group's first physical volume against the
-# metadata the guest's LVM tools write (tsk-validate.sh pstat): the Guest
+# pstat_check: pstat on the volume group's first physical volume, and the
+# harness's volume list of the pool of all of them (LVM_POOL_MEMBERS),
+# against the metadata the guest's LVM tools write (tsk-validate.sh pstat): the Guest
 # side on /dev/sdb, results in pstat/guest/ with Ground truth
 # (vgcfgbackup.txt), the Host side on the LVM disk's .vmdk in a one-off
 # container (host-run.sh --pstat), results in pstat/host/. Gate 3 compares.
@@ -554,8 +557,9 @@ pstat_check() {
     : >"$hdir/steps.tsv"
     log "Pool volume list: pstat on partition $LVM_PSTAT_MEMBER of /dev/$LVM_DISK and of the LVM disk's .vmdk"
     gssh "$STEP_TIMEOUT" sh -c "rm -rf $gout && mkdir -p $gout" || return 0
-    step "$dir" pstat "$LVM_VG" "/dev/$LVM_DISK" "$LVM_PSTAT_MEMBER" "$gout"
-    for f in vgcfgbackup.txt pstat.out pstat.err pstat.status; do
+    step "$dir" pstat "$LVM_VG" "/dev/$LVM_DISK" "$LVM_PSTAT_MEMBER" "$gout" "$LVM_POOL_MEMBERS"
+    for f in vgcfgbackup.txt pstat.out pstat.err pstat.status \
+        pool-volumes.out pool-volumes.err pool-volumes.status; do
         fetch "$gout/$f" "$dir/$f" || rm -f "$dir/$f"
     done
 
@@ -575,7 +579,8 @@ pstat_check() {
             --mount "type=bind,source=$REPO,target=$REPO,readonly" \
             --mount "type=bind,source=$TSK_VM_DIR,target=$TSK_VM_DIR,readonly" \
             --mount "type=bind,source=$hdir,target=$hdir" \
-            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" --pstat "$hdir" "$LVM_PSTAT_MEMBER" \
+            "$HOST_IMAGE" "$REPO/test/vm/host-run.sh" --pstat --members "$LVM_POOL_MEMBERS" \
+            "$hdir" "$LVM_PSTAT_MEMBER" \
             "$TSK_VM_VMDK_LVM" "$TSK_VM_DIR" "$REPO" >"$hdir/host-run.log" 2>&1
         rc=$?
         if ((rc == 124)); then

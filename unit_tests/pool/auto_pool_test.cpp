@@ -255,6 +255,42 @@ run_auto_harness(const std::string &image, uint64_t pool_volume,
     return rc;
 }
 
+// Runs the harness's TskAuto walk of `image` for the pool volume of `lv`
+// and compares the file system it walked there with lv's Manifest under the
+// Strict rules (Known failures: KNOWN_FAILURES, partition `partition`).
+// Returns the number of Known failures the comparison met.
+size_t
+expect_auto_walk(const std::string &what, const std::string &image,
+    const pooltest::FixtureLv &lv, const std::string &partition)
+{
+    tskval::Manifest walk;
+    std::string err;
+    const int rc = run_auto_harness(image, lv.index + 1, walk, err);
+    const std::string what_nl = what + "\n";
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(what_nl + err, int(tskval::HARNESS_OK), rc);
+
+    tskval::Manifest expected;
+    std::string error;
+    std::ifstream in(pooltest::data_path("lvm/" + lv.manifest));
+    const bool parsed = tskval::read_manifest(in, expected, error);
+    const std::string what_ = what + ": ";
+    CPPUNIT_ASSERT_MESSAGE(what_ + error, parsed);
+    tskval::CompareOptions options;
+    options.mode = tskval::Mode::Strict;
+    options.check = "unit";
+    options.partition = partition;
+    std::istringstream known(KNOWN_FAILURES);
+    CPPUNIT_ASSERT_MESSAGE(error,
+        tskval::read_known_failures(known, options.known_failures, error));
+    const tskval::CompareResult result =
+        tskval::compare_manifests(expected, walk, options);
+    std::ostringstream report;
+    tskval::write_report(report, result);
+    CPPUNIT_ASSERT_MESSAGE(
+        what + "\n" + report.str(), result.verdict() == tskval::Verdict::Pass);
+    return result.known;
+}
+
 } // namespace
 
 // The walk of the two volume groups of LvmDisk (changed_image.h), whose
@@ -298,7 +334,9 @@ class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(stop_processing_on_a_volume_without_a_file_system);
     CPPUNIT_TEST(apfs_container_walked_as_before);
     CPPUNIT_TEST(harness_auto_walk_matches_each_manifest);
+    CPPUNIT_TEST(harness_auto_walk_of_striped_volumes);
     CPPUNIT_TEST(harness_auto_walk_of_a_volume_it_cannot_open);
+    CPPUNIT_TEST(harness_lists_pool_volumes);
     CPPUNIT_TEST(volume_groups_of_one_disk_are_each_walked_once);
     CPPUNIT_TEST(volume_group_whose_first_partition_is_skipped);
     CPPUNIT_TEST(volume_groups_are_walked_again_by_a_second_walk);
@@ -582,10 +620,10 @@ class AutoPoolTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({0}));
     }
 
-    // tsk-harness --auto over each Fixture image, for each visible linear
-    // volume with a Manifest that lies on a physical volume with a metadata
-    // area in that image: TskAuto walks the whole image and the file system
-    // it finds in that volume matches the Manifest under the Strict rules.
+    // tsk-harness --auto over each Fixture image, for each visible volume
+    // with a Manifest that lies on a physical volume with a metadata area in
+    // that image: TskAuto walks the whole image and the file system it
+    // finds in that volume matches the Manifest under the Strict rules.
     void harness_auto_walk_matches_each_manifest()
     {
         unsigned walked = 0;
@@ -599,7 +637,7 @@ class AutoPoolTest : public CppUnit::TestFixture {
             CPPUNIT_ASSERT_MESSAGE(name_ + error, read);
             for (const pooltest::FixturePv &pv : rec.pvs) {
                 for (const pooltest::FixtureLv &lv : rec.lvs) {
-                    if (!pv.has_mda || !lv.visible || lv.type != "linear" ||
+                    if (!pv.has_mda || !lv.visible || !lv.openable ||
                         lv.manifest.empty() ||
                         pooltest::uses_another_pv(lv, pv.name)) {
                         continue;
@@ -607,37 +645,9 @@ class AutoPoolTest : public CppUnit::TestFixture {
                     std::ostringstream label;
                     label << name << "/" << pv.image << " " << lv.name
                           << " (pool volume " << lv.index + 1 << ")";
-                    const std::string what = label.str();
-                    tskval::Manifest walk;
-                    std::string err;
-                    const int rc =
-                        run_auto_harness(pooltest::data_path("lvm/" + pv.image),
-                            lv.index + 1, walk, err);
-                    const std::string what_nl = what + "\n";
-                    CPPUNIT_ASSERT_EQUAL_MESSAGE(
-                        what_nl + err, int(tskval::HARNESS_OK), rc);
-
-                    tskval::Manifest expected;
-                    std::ifstream in(pooltest::data_path("lvm/" + lv.manifest));
-                    const bool parsed =
-                        tskval::read_manifest(in, expected, error);
-                    const std::string what_ = what + ": ";
-                    CPPUNIT_ASSERT_MESSAGE(what_ + error, parsed);
-                    tskval::CompareOptions options;
-                    options.mode = tskval::Mode::Strict;
-                    options.check = "unit";
-                    options.partition = name + "-" + lv.name;
-                    std::istringstream known(KNOWN_FAILURES);
-                    CPPUNIT_ASSERT_MESSAGE(error,
-                        tskval::read_known_failures(
-                            known, options.known_failures, error));
-                    const tskval::CompareResult result =
-                        tskval::compare_manifests(expected, walk, options);
-                    std::ostringstream report;
-                    tskval::write_report(report, result);
-                    CPPUNIT_ASSERT_MESSAGE(what + "\n" + report.str(),
-                        result.verdict() == tskval::Verdict::Pass);
-                    known_seen += result.known;
+                    known_seen += expect_auto_walk(label.str(),
+                        pooltest::data_path("lvm/" + pv.image), lv,
+                        name + "-" + lv.name);
                     ++walked;
                 }
             }
@@ -647,6 +657,94 @@ class AutoPoolTest : public CppUnit::TestFixture {
         // 1, stale 2.
         CPPUNIT_ASSERT_EQUAL(11u, walked);
         CPPUNIT_ASSERT_EQUAL(size_t(1), known_seen);
+    }
+
+    // tsk-harness --auto over StripedDisk (both physical volumes of the
+    // fixture "striped" in two partitions of one disk): TskAuto opens the
+    // volume group as one pool, and the file system of each striped volume
+    // (two stripes of 64 KiB, of 4 KiB, and the volume mixing linear and
+    // striped segments) matches its Manifest under the Strict rules.
+    void harness_auto_walk_of_striped_volumes()
+    {
+        const pooltest::StripedDisk disk;
+        pooltest::FixtureRecord rec;
+        std::string error;
+        CPPUNIT_ASSERT_MESSAGE(error,
+            pooltest::read_fixture_record(
+                pooltest::data_path("lvm/striped.volumes"), rec, error));
+        CPPUNIT_ASSERT_EQUAL(size_t(3), rec.lvs.size());
+        for (const pooltest::FixtureLv &lv : rec.lvs) {
+            CPPUNIT_ASSERT_EQUAL(size_t(0),
+                expect_auto_walk("striped disk " + lv.name, disk.path(), lv,
+                    "striped-" + lv.name));
+        }
+    }
+
+    // tsk-harness --list-pool-volumes (the VM's pool volume flags check,
+    // #70) on StripedDisk: with both partitions as members every striped
+    // volume is openable; with only the first (striped-pv1), each one needs
+    // the missing member and is not. And on hidden: the hidden volumes, and
+    // the thin pool and thin volume flagged as not openable.
+    void harness_lists_pool_volumes()
+    {
+        const pooltest::StripedDisk disk;
+        const struct {
+            std::vector<unsigned> partitions;
+            const char *list;
+        } cases[] = {
+            {{1, 2},
+                "1\tstripe64k\tvisible\topenable\n"
+                "2\tstripe4k\tvisible\topenable\n"
+                "3\tmixed\tvisible\topenable\n"},
+            {{2, 1},
+                "1\tstripe64k\tvisible\topenable\n"
+                "2\tstripe4k\tvisible\topenable\n"
+                "3\tmixed\tvisible\topenable\n"},
+            {{1},
+                "1\tstripe64k\tvisible\tnot-openable\n"
+                "2\tstripe4k\tvisible\tnot-openable\n"
+                "3\tmixed\tvisible\tnot-openable\n"},
+        };
+        for (const auto &c : cases) {
+            tskval::HarnessOptions opts;
+            opts.images.push_back(disk.path());
+            opts.partitions = c.partitions;
+            opts.list_pool_volumes = true;
+            std::ostringstream out;
+            std::ostringstream err;
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(err.str(), int(tskval::HARNESS_OK),
+                tskval::run_harness(opts, out, err));
+            CPPUNIT_ASSERT_EQUAL(
+                std::string(tskval::POOL_VOLUMES_HEADER) + "\n" + c.list,
+                out.str());
+        }
+
+        tskval::HarnessOptions opts;
+        opts.images.push_back(pooltest::data_path("lvm/hidden.img"));
+        opts.list_pool_volumes = true;
+        std::ostringstream out;
+        std::ostringstream err;
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(err.str(), int(tskval::HARNESS_OK),
+            tskval::run_harness(opts, out, err));
+        CPPUNIT_ASSERT_EQUAL(std::string(tskval::POOL_VOLUMES_HEADER) +
+                "\n"
+                "1\tdata\tvisible\topenable\n"
+                "2\tpool\tvisible\tnot-openable\n"
+                "3\tthin\tvisible\tnot-openable\n"
+                "4\tlvol0_pmspare\thidden\topenable\n"
+                "5\tpool_tmeta\thidden\topenable\n"
+                "6\tpool_tdata\thidden\topenable\n",
+            out.str());
+
+        // No pool there: the !error Manifest of the other modes.
+        tskval::HarnessOptions none;
+        none.images.push_back(disk.path());
+        none.list_pool_volumes = true;
+        std::ostringstream none_out;
+        CPPUNIT_ASSERT_EQUAL(int(tskval::HARNESS_INCOMPLETE),
+            tskval::run_harness(none, none_out, err));
+        CPPUNIT_ASSERT_MESSAGE(none_out.str(),
+            none_out.str().find("!error\tpool-open\t") != std::string::npos);
     }
 
     // tsk-harness --auto for the thin pool of hidden: TskAuto cannot open

@@ -43,6 +43,7 @@ LVM_FIXTURE_FILES = \
     $(LVM_FIXTURE_DIR)/striped.volumes \
     $(LVM_FIXTURE_DIR)/striped-stripe64k.manifest.xz \
     $(LVM_FIXTURE_DIR)/striped-stripe4k.manifest.xz \
+    $(LVM_FIXTURE_DIR)/striped-mixed.manifest.xz \
     $(LVM_FIXTURE_DIR)/hidden.img.xz $(LVM_FIXTURE_DIR)/hidden.volumes \
     $(LVM_FIXTURE_DIR)/hidden-data.manifest.xz \
     $(LVM_FIXTURE_DIR)/partition.img.xz $(LVM_FIXTURE_DIR)/partition.volumes \

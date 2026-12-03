@@ -268,13 +268,18 @@ def fixtures():
                  Image('spanning-pv1.img', PE_START + 16 * EXTENT)],
                 'two physical volumes: a linear volume spanning both, and one volume on each'),
         Fixture('striped', 'tsk_striped',
-                [PV('pv0', 'striped-pv0.img', 12), PV('pv1', 'striped-pv1.img', 12)],
+                [PV('pv0', 'striped-pv0.img', 20), PV('pv1', 'striped-pv1.img', 20)],
                 [LV('stripe64k', [Seg(0, 16, [('pv0', 0), ('pv1', 0)], 64 * KIB)], Ext4()),
-                 LV('stripe4k', [Seg(0, 8, [('pv0', 8), ('pv1', 8)], 4 * KIB)], Ext4())],
-                [Image('striped-pv0.img', PE_START + 12 * EXTENT),
-                 Image('striped-pv1.img', PE_START + 12 * EXTENT)],
-                'two stripes over two physical volumes: 64 KiB (the default) and '
-                '4 KiB (the smallest)'),
+                 LV('stripe4k', [Seg(0, 8, [('pv0', 8), ('pv1', 8)], 4 * KIB)], Ext4()),
+                 # The first stripe on the second physical volume.
+                 LV('mixed', [Seg(0, 4, [('pv0', 12)]),
+                              Seg(4, 8, [('pv1', 12), ('pv0', 16)], 128 * KIB),
+                              Seg(12, 4, [('pv1', 16)])], Ext4())],
+                [Image('striped-pv0.img', PE_START + 20 * EXTENT),
+                 Image('striped-pv1.img', PE_START + 20 * EXTENT)],
+                'two stripes over two physical volumes: 64 KiB (the default), '
+                '4 KiB (the smallest), and a volume whose linear segments enclose '
+                'a striped one of 128 KiB whose first stripe is on pv1'),
         Fixture('hidden', 'tsk_hidden',
                 [PV('pv0', 'hidden.img', 24)],
                 [LV('data', [Seg(0, 8, [('pv0', 0)])], Ext4())] +
@@ -888,6 +893,20 @@ def cmd_verify(fxs):
 
 # --- The VM cross-check --------------------------------------------------------
 
+def record_segment_types(lv_type, segments):
+    """The segment types lvs reports for a volume of the record, in order:
+    for a linear or striped volume one per segment of its segments field
+    (start+count:areas[~stripe-size], comma-separated), linear for one area
+    and striped for several; for any other type, that type once."""
+    if lv_type not in ('linear', 'striped'):
+        return [lv_type]
+    types = []
+    for seg in segments.split(','):
+        areas = seg.split(':', 1)[1].split('~', 1)[0]
+        types.append('striped' if '/' in areas else 'linear')
+    return types
+
+
 def read_record(path):
     rec = {'vg': None, 'pvs': [], 'lvs': [], 'images': []}
     with open(path) as f:
@@ -904,7 +923,8 @@ def read_record(path):
             rec['pvs'].append(f)
         elif f[0] == 'lv':
             rec['lvs'].append({'name': f[2], 'size': int(f[3]), 'type': f[4], 'visible': f[5] == 'visible',
-                               'openable': f[6] == 'openable', 'sha256': f[7]})
+                               'openable': f[6] == 'openable', 'sha256': f[7],
+                               'seg_types': record_segment_types(f[4], f[9])})
         elif f[0] == 'image':
             rec['images'].append(f)
     return rec
@@ -920,9 +940,11 @@ def cmd_vm_compare(name, results, record=None):
         for line in f.read().splitlines():
             p = line.split('\t')
             if p[0] == 'lvs' and len(p) == 4:
-                # lvs puts a hidden volume's name in brackets.
+                # lvs puts a hidden volume's name in brackets, and lists a
+                # volume once per segment, in the volume's order.
                 hidden = p[1].startswith('[') and p[1].endswith(']')
-                seen[p[1].strip('[]')] = (int(p[2]), p[3], hidden)
+                lv = seen.setdefault(p[1].strip('[]'), (int(p[2]), [], hidden))
+                lv[1].append(p[3])
             elif p[0] == 'sha256' and len(p) == 3:
                 hashes[p[1]] = p[2]
             elif p[0] == 'error':
@@ -943,8 +965,9 @@ def cmd_vm_compare(name, results, record=None):
             continue
         if got[0] != lv['size']:
             fail('%s: size %d in the record, %d by lvs' % (lv['name'], lv['size'], got[0]))
-        if got[1] != lv['type']:
-            fail('%s: type %s in the record, segment type %s by lvs' % (lv['name'], lv['type'], got[1]))
+        if got[1] != lv['seg_types']:
+            fail('%s: segment types %s in the record, %s by lvs'
+                 % (lv['name'], ','.join(lv['seg_types']), ','.join(got[1])))
         if got[2] == lv['visible']:
             fail('%s: %s in the record, %s by lvs' % (lv['name'], 'visible' if lv['visible'] else 'hidden',
                                                      'hidden' if got[2] else 'visible'))
