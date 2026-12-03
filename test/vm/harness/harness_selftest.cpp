@@ -62,6 +62,7 @@ class HarnessArgsTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(pool_volume_of_partitions);
     CPPUNIT_TEST(pool_volume_of_offsets);
     CPPUNIT_TEST(auto_walk);
+    CPPUNIT_TEST(list_pool_volumes);
     CPPUNIT_TEST(help);
     CPPUNIT_TEST(bad_usage);
     CPPUNIT_TEST_SUITE_END();
@@ -165,6 +166,32 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(o.auto_walk);
         CPPUNIT_ASSERT_EQUAL(uint64_t(2), o.pool_volume);
         CPPUNIT_ASSERT(o.offsets.empty() && o.partitions.empty());
+    }
+
+    // The volume list of a pool (#70): its members at partitions or
+    // offsets, or one at offset 0; not with a pool volume or TskAuto.
+    void list_pool_volumes()
+    {
+        HarnessOptions o;
+        bool help = false;
+        std::string error;
+        CPPUNIT_ASSERT(!o.list_pool_volumes);
+        CPPUNIT_ASSERT(
+            parse_harness_args({"--list-pool-volumes", "--partition", "1",
+                                   "--partition", "2", "d.vmdk"},
+                o, help, error));
+        CPPUNIT_ASSERT(o.list_pool_volumes);
+        CPPUNIT_ASSERT((o.partitions == std::vector<unsigned>{1, 2}));
+        CPPUNIT_ASSERT_EQUAL(uint64_t(0), o.pool_volume);
+        CPPUNIT_ASSERT(parse_harness_args(
+            {"--list-pool-volumes", "pv.img"}, o, help, error));
+        CPPUNIT_ASSERT(o.list_pool_volumes);
+        CPPUNIT_ASSERT(o.offsets.empty() && o.partitions.empty());
+        CPPUNIT_ASSERT(
+            fails({"--list-pool-volumes", "--pool-volume", "1", "pv.img"}));
+        CPPUNIT_ASSERT(fails({"--list-pool-volumes", "--auto", "pv.img"}));
+        CPPUNIT_ASSERT(fails(
+            {"--list-pool-volumes", "--auto", "--pool-volume", "1", "pv.img"}));
     }
 
     void split_image_segments()

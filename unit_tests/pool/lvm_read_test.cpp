@@ -1,9 +1,9 @@
 /*
  * Reading LVM logical volumes (#67) through the pool API (tsk/libtsk.h
- * only): the pool image of every linear volume that lies on the physical
+ * only): the pool image of every openable volume that lies on the physical
  * volume the pool was opened from, against the Fixture record's content
- * hash; reads at and across segment boundaries, at the end and outside the
- * volume; the file systems on the volumes, walked by the validation setup's
+ * hash; reads at and across segment boundaries, within and across stripe
+ * units of striped volumes (#70), at the end and outside the volume; the file systems on the volumes, walked by the validation setup's
  * harness (tsk_fs_open_img on the pool image at img_offset, autodetected)
  * against their Manifests.
  *
@@ -82,13 +82,12 @@ open_pool(TSK_IMG_INFO *img, const FixturePv &pv)
     return pool;
 }
 
-// A volume the pool of `pv` alone can read: linear (striped from #70), and
-// with every segment on `pv`.
+// A volume the pool of `pv` alone can read: openable, with every segment
+// on `pv`.
 bool
 readable_from(const FixtureLv &lv, const FixturePv &pv)
 {
-    return lv.openable && lv.type == "linear" &&
-        !pooltest::uses_another_pv(lv, pv.name);
+    return lv.openable && !pooltest::uses_another_pv(lv, pv.name);
 }
 
 // The SHA-256 of `len` bytes at `off` of the image, read with tsk_img_read
@@ -122,19 +121,33 @@ last_errno()
 // A pool volume of a Fixture image, its content read whole (and checked
 // against the record's hash), and a way to read it again through a new
 // pool image each time, so that every read goes through the pool image's
-// read callback, not tsk_img_read's cache of an earlier one.
+// read callback, not tsk_img_read's cache of an earlier one. The pool has
+// every physical volume of the fixture as a member, in the record's order;
+// `path` and `shift` replace the first one's image and move it within it.
 class Volume {
   public:
     Volume(const std::string &name, unsigned index,
         const std::string &path = "", uint64_t shift = 0)
-        : rec_(record(name)), lv_(rec_.lvs.at(index)), pv_(rec_.pvs.at(0))
+        : rec_(record(name)), lv_(rec_.lvs.at(index))
     {
-        const std::string file =
-            path.empty() ? pooltest::data_path("lvm/" + pv_.image) : path;
-        img_.reset(tsk_img_open_utf8_sing(file.c_str(), TSK_IMG_TYPE_RAW, 0));
-        CPPUNIT_ASSERT_MESSAGE(file, img_ != nullptr);
-        pv_.offset += shift;
-        pool_ = open_pool(img_.get(), pv_);
+        std::vector<TSK_IMG_INFO *> imgs;
+        std::vector<TSK_OFF_T> offsets;
+        for (const FixturePv &pv : rec_.pvs) {
+            const bool first = imgs_.empty();
+            const std::string file = first && !path.empty()
+                ? path
+                : pooltest::data_path("lvm/" + pv.image);
+            imgs_.emplace_back(
+                tsk_img_open_utf8_sing(file.c_str(), TSK_IMG_TYPE_RAW, 0));
+            CPPUNIT_ASSERT_MESSAGE(file, imgs_.back() != nullptr);
+            imgs.push_back(imgs_.back().get());
+            offsets.push_back(
+                static_cast<TSK_OFF_T>(pv.offset + (first ? shift : 0)));
+        }
+        tsk_error_reset();
+        pool_.reset(tsk_pool_open_img(static_cast<int>(imgs.size()),
+            imgs.data(), offsets.data(), TSK_POOL_TYPE_LVM));
+        CPPUNIT_ASSERT_MESSAGE(name, pool_ != nullptr);
         const ImgPtr vol = open();
         content_.resize(static_cast<size_t>(lv_.size));
         CPPUNIT_ASSERT_EQUAL(static_cast<ssize_t>(lv_.size),
@@ -219,8 +232,7 @@ class Volume {
   private:
     FixtureRecord rec_;
     FixtureLv lv_;
-    FixturePv pv_;
-    ImgPtr img_;
+    std::vector<ImgPtr> imgs_;
     PoolPtr pool_;
     std::string content_;
 };
@@ -243,20 +255,22 @@ const size_t PAST_CACHE = 128 * 1024;
 
 class LvmReadTest : public CppUnit::TestFixture {
     CPPUNIT_TEST_SUITE(LvmReadTest);
-    CPPUNIT_TEST(each_linear_volume_reads_to_its_hash);
+    CPPUNIT_TEST(each_volume_reads_to_its_hash);
     CPPUNIT_TEST(reads_at_and_across_segment_boundaries);
+    CPPUNIT_TEST(reads_within_and_across_stripe_units);
+    CPPUNIT_TEST(reads_across_linear_and_striped_segments);
     CPPUNIT_TEST(reads_at_the_end_and_outside_the_volume);
     CPPUNIT_TEST(pool_at_an_unaligned_offset);
     CPPUNIT_TEST(each_file_system_walks_to_its_manifest);
     CPPUNIT_TEST_SUITE_END();
 
   public:
-    // Every linear volume of every Fixture image, from each physical volume
+    // Every openable volume of every Fixture image, from each physical volume
     // that holds all of it and has a metadata area: a pool image of type
     // TSK_IMG_TYPE_POOL, img_offset plus the volume's size long, whose bytes
     // from img_offset hash to the record's. Read in 1 MiB pieces (past
     // tsk_img_read's cache) and in 4 KiB pieces (through it).
-    void each_linear_volume_reads_to_its_hash()
+    void each_volume_reads_to_its_hash()
     {
         unsigned read = 0;
         for (const std::string &name : pooltest::lvm_fixture_names()) {
@@ -318,6 +332,65 @@ class LvmReadTest : public CppUnit::TestFixture {
         v.expect(MiB - 1, 2); // an extent boundary inside a segment
         // Across all four segments, unaligned, in one read.
         v.expect(3 * MiB + 5, 10 * MiB);
+        v.expect(0, static_cast<size_t>(v.size()));
+    }
+
+    // The striped volumes of the fixture "striped", from both members: two
+    // stripes of 4 KiB (stripe4k, 8 MiB) and of 64 KiB (stripe64k, 16 MiB),
+    // each stripe's area on another member. Reads that start or end inside
+    // a stripe unit, are inside one, cross one boundary or several, cross
+    // an extent boundary, through tsk_img_read's cache and past it; the last
+    // byte and a short read at the end.
+    void reads_within_and_across_stripe_units()
+    {
+        const struct {
+            unsigned index;
+            TSK_OFF_T unit;
+        } volumes[] = {{1, 4096}, {0, 64 * 1024}};
+        for (const auto &vol : volumes) {
+            const Volume v("striped", vol.index);
+            const TSK_OFF_T unit = vol.unit;
+            const size_t u = static_cast<size_t>(unit);
+            v.expect(0, 1);
+            v.expect(100, 200);         // inside the first unit
+            v.expect(unit - 1, 2);      // across the first unit boundary
+            v.expect(unit - 512, 1024); // sector-aligned, across it
+            v.expect(unit, u);          // exactly the second unit
+            v.expect(2 * unit - 3, 7);  // from the second stripe's unit back
+                                        // to the first stripe's
+            v.expect(3 * unit - 5, u + 10); // across three units
+            v.expect(5 * unit + 7, 5 * u + 3);
+            v.expect(MiB - 1, 2); // an extent boundary
+            v.expect(1000, PAST_CACHE);
+            v.expect(3 * MiB + 17, 3 * u + 4 * static_cast<size_t>(MiB));
+            v.expect(0, static_cast<size_t>(v.size()));
+            const TSK_OFF_T end = static_cast<TSK_OFF_T>(v.size());
+            v.expect(end - 1, 1);
+            v.expect(end - unit - 1, u + 1);
+            v.expect_short(end - 3, 7);
+            v.expect_short(end - unit - 9, PAST_CACHE);
+        }
+    }
+
+    // The fixture "striped"'s volume mixed, from both members: a linear
+    // segment of 4 MiB on pv0, a striped one of 8 MiB (two stripes of
+    // 128 KiB, the first on pv1), a linear one of 4 MiB on pv1. Reads that
+    // start, end or cross the boundaries between them, and one across all
+    // three.
+    void reads_across_linear_and_striped_segments()
+    {
+        const Volume v("striped", 2);
+        const size_t unit = 128 * 1024;
+        for (const TSK_OFF_T boundary : {4 * MiB, 12 * MiB}) {
+            v.expect(boundary, 1);
+            v.expect(boundary - 1, 2);
+            v.expect(boundary - 512, 512);
+            v.expect(boundary - 3, 7);
+            v.expect(boundary - 1000, PAST_CACHE);
+            v.expect(
+                boundary - static_cast<TSK_OFF_T>(unit) - 5, 2 * unit + 10);
+        }
+        v.expect(4 * MiB - 3, 8 * static_cast<size_t>(MiB) + 6);
         v.expect(0, static_cast<size_t>(v.size()));
     }
 

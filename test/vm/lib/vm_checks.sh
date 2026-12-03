@@ -55,6 +55,12 @@ declare -gA LVM_MEMBERS=(
 # tools write it.
 LVM_PSTAT_MEMBER=1
 
+# The pool volume flags check (#70): the harness's volume list (each
+# volume's hidden and not-openable flags) of the pool of all the volume
+# group's physical volumes, these partitions of sdb, against what the same
+# metadata says each volume must be.
+LVM_POOL_MEMBERS=1,2
+
 # vm_is_lvm <partition>: true for an LVM volume.
 vm_is_lvm() { [[ -n ${LVM_MEMBERS[$1]:-} ]]; }
 

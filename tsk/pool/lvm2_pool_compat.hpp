@@ -39,10 +39,11 @@ class LVM2Pool : public TSKPool {
         return _vg;
     }
 
-    /// True if every segment of the volume is linear (one stripe; striped
-    /// segments are not read yet), lies on a physical volume that is a
-    /// member of this pool and fits it, and every byte of the volume has an
-    /// image offset.
+    /// True if every segment of the volume is linear or striped and can be
+    /// mapped (its extents divide into its stripes, and each stripe's area
+    /// into whole stripe units), every area lies on a physical volume that
+    /// is a member of this pool and fits it, and every byte of the volume
+    /// has an image offset.
     bool openable(const LVM2LogicalVolume &lv) const;
 
     /// Reads `len` bytes at byte `offset` of an openable logical volume.

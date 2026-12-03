@@ -7,7 +7,7 @@
 #   test/vm/host-run.sh [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --auto --pool-volume N OUT - IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --tools GT-DIR [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
-#   test/vm/host-run.sh --pstat OUT PARTITION IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh --pstat [--members M,N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #
 # First it tries to write to IMAGE (an open for appending, which writes no
 # data) and to create a file in each READ-ONLY-DIR. Each attempt must fail:
@@ -34,14 +34,15 @@
 # With --pstat, it runs the pool volume list check's Host side instead (#66),
 # after the same write attempts: test/vm/toolcheck/run-pstat.sh with pstat
 # and mmls of the normal build on PARTITION of IMAGE, a physical volume,
-# writing to the directory OUT. Exit status: run-pstat.sh's (0 ran, 2
-# error), 3 and 127 as above.
+# writing to the directory OUT; with --members, also the harness's volume
+# list of the pool of those partitions (the pool volume flags check, #70).
+# Exit status: run-pstat.sh's (0 ran, 2 error), 3 and 127 as above.
 set -uo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HARNESS=$REPO/build/vm-tools/tsk-harness
 
-gt_dir= pool_volume= pstat= auto=
+gt_dir= pool_volume= pstat= auto= pool_members=
 if [[ ${1:-} == --auto ]]; then
     auto=1
     shift
@@ -51,13 +52,17 @@ elif [[ ${1:-} == --tools ]]; then
 elif [[ ${1:-} == --pstat ]]; then
     pstat=1
     shift
+    if [[ ${1:-} == --members ]]; then
+        pool_members=${2:-}
+        shift 2
+    fi
 fi
 if [[ ${1:-} == --pool-volume ]]; then
     pool_volume=${2:-}
     shift 2
 fi
 if (($# < 3)); then
-    sed -n '2,39p' "$0" >&2
+    sed -n '2,40p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3
@@ -117,8 +122,12 @@ if [[ -n $pstat ]]; then
             exit 127
         }
     done
-    PATH=$REPO/tools/pooltools:$REPO/tools/vstools:$PATH exec \
-        "$REPO/test/vm/toolcheck/run-pstat.sh" "$image" "$out" "$partition"
+    [[ -z $pool_members || -x $HARNESS ]] || {
+        echo "host-run.sh: $HARNESS is not built (test/vm/host-build.sh)" >&2
+        exit 127
+    }
+    PATH=$REPO/tools/pooltools:$REPO/tools/vstools:$(dirname "$HARNESS"):$PATH exec \
+        "$REPO/test/vm/toolcheck/run-pstat.sh" "$image" "$out" "$partition" ${pool_members:+"$pool_members"}
 fi
 
 if [[ -n $gt_dir ]]; then

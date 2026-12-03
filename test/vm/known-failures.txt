@@ -67,7 +67,8 @@ fls-host       sda5       /corpus/special/socket                        type    
 
 # The LVM volumes of the second disk (#65). Since #67 libtsk reads the
 # linear volumes that lie on the physical volume the pool is opened from
-# (xfs, control, segmented). Their Test corpus shows what it shows on the
+# (xfs, control, segmented), since #69 the one on both (spanning), since
+# #70 the striped one (striped, XFS: no Known failure). Their Test corpus shows what it shows on the
 # partitions above: fls's socket type on all three, and on the ext4 Control
 # volume (control) the ext4 defects #30, #31 and #32, whose phantom names
 # differ from sda6's (fls prints the 0x01 and 0x02 as ^).
@@ -238,12 +239,3 @@ auto-host          tskvg-spanning    /corpus/dirs/btree/p%06                    
 auto-host          tskvg-spanning    /corpus/dirs/btree/v%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/v%01                      duplicate two phantom names of the same bytes (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/y                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
-
-# Striped segments are read from #70: the pool of both members opens, the
-# striped volume gives no pool image (pool-volume), and TskAuto registers it
-# as a volume it cannot open (auto-volume).
-# check            partition         subject  difference      comment
-strict-guest       tskvg-striped     *        error:pool-volume   striped volumes read from #70
-strict-host        tskvg-striped     *        error:pool-volume   striped volumes read from #70
-auto-guest         tskvg-striped     *        error:auto-volume   striped volumes read from #70
-auto-host          tskvg-striped     *        error:auto-volume   striped volumes read from #70

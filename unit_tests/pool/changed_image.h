@@ -1,8 +1,9 @@
 /*
  * Changed copies of Fixture images for the pool unit tests: read a Fixture
  * image whole, change it in memory, write it to the test data directory for
- * the length of a test. And a disk put together from Fixture images: two
- * volume groups in four partitions (LvmDisk).
+ * the length of a test. And disks put together from Fixture images: two
+ * volume groups in four partitions (LvmDisk), the striped volume group in
+ * two (StripedDisk).
  */
 #ifndef TSK_UNIT_TESTS_POOL_CHANGED_IMAGE_H
 #define TSK_UNIT_TESTS_POOL_CHANGED_IMAGE_H
@@ -18,6 +19,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pooltest {
@@ -59,6 +61,37 @@ class ChangedImage {
   private:
     std::string path_;
 };
+
+// A disk with a DOS partition table (at most four partitions), each
+// partition a Fixture image (a path in the test data directory) copied
+// whole to a byte offset, in increasing order. Type 0x8e (Linux LVM), no
+// CHS addresses.
+inline std::string
+dos_disk(const std::vector<std::pair<std::string, uint64_t>> &partitions)
+{
+    CPPUNIT_ASSERT(partitions.size() <= 4);
+    std::string disk(512, '\0');
+    for (size_t n = 0; n < partitions.size(); ++n) {
+        const uint64_t offset = partitions[n].second;
+        const std::string pv = read_file(data_path(partitions[n].first));
+        CPPUNIT_ASSERT(pv.size() % 512 == 0);
+        CPPUNIT_ASSERT(disk.size() <= offset);
+        disk.resize(offset, '\0');
+        disk += pv;
+        // The partition's entry: type, first sector and number of sectors.
+        const size_t entry = 446 + 16 * n;
+        disk[entry + 4] = static_cast<char>(0x8e);
+        const uint32_t first = static_cast<uint32_t>(offset / 512);
+        const uint32_t count = static_cast<uint32_t>(pv.size() / 512);
+        for (unsigned i = 0; i < 4; ++i) {
+            disk[entry + 8 + i] = static_cast<char>(first >> (8 * i));
+            disk[entry + 12 + i] = static_cast<char>(count >> (8 * i));
+        }
+    }
+    disk[510] = static_cast<char>(0x55);
+    disk[511] = static_cast<char>(0xaa);
+    return disk;
+}
 
 // A disk with a DOS partition table whose four partitions are the physical
 // volumes of two volume groups, out of order: the fixtures "spanning"
@@ -103,31 +136,33 @@ class LvmDisk {
   private:
     static std::string content()
     {
-        static const char *const images[] = {"lvm/spanning-pv1.img",
-            "lvm/nomda-pv1.img", "lvm/spanning-pv0.img", "lvm/nomda-pv0.img"};
-        std::string disk(512, '\0');
-        for (unsigned n = 0; n < 4; ++n) {
-            const std::string pv = read_file(data_path(images[n]));
-            CPPUNIT_ASSERT(pv.size() % 512 == 0);
-            CPPUNIT_ASSERT(disk.size() <= offset(n));
-            disk.resize(offset(n), '\0');
-            disk += pv;
-            // The partition's entry: type 0x8e (Linux LVM), no CHS
-            // addresses, first sector and number of sectors.
-            const size_t entry = 446 + 16 * n;
-            disk[entry + 4] = static_cast<char>(0x8e);
-            const uint32_t first = static_cast<uint32_t>(offset(n) / 512);
-            const uint32_t count = static_cast<uint32_t>(pv.size() / 512);
-            for (unsigned i = 0; i < 4; ++i) {
-                disk[entry + 8 + i] = static_cast<char>(first >> (8 * i));
-                disk[entry + 12 + i] = static_cast<char>(count >> (8 * i));
-            }
-        }
-        disk[510] = static_cast<char>(0x55);
-        disk[511] = static_cast<char>(0xaa);
-        return disk;
+        return dos_disk({{"lvm/spanning-pv1.img", offset(0)},
+            {"lvm/nomda-pv1.img", offset(1)},
+            {"lvm/spanning-pv0.img", offset(2)},
+            {"lvm/nomda-pv0.img", offset(3)}});
     }
 
+    ChangedImage image_;
+};
+
+// A disk with a DOS partition table whose two partitions are the physical
+// volumes of the fixture "striped" (volumes stripe64k, stripe4k, mixed),
+// the second one first: striped-pv1 at 1 MiB, striped-pv0 at 23 MiB. In
+// the test data directory until the test ends.
+class StripedDisk {
+  public:
+    StripedDisk()
+        : image_("striped-disk.img",
+              dos_disk({{"lvm/striped-pv1.img", 1 << 20},
+                  {"lvm/striped-pv0.img", 23 << 20}}))
+    {}
+
+    const std::string &path() const
+    {
+        return image_.path();
+    }
+
+  private:
     ChangedImage image_;
 };
 

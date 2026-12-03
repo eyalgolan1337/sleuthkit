@@ -130,8 +130,8 @@ expect_no_pool(const std::string &what, TSK_IMG_INFO *img, TSK_OFF_T offset)
 
 // The pool of one physical volume of a fixture against its record: the
 // pool's fields (the table in #6's brief) and the volume list, in metadata
-// order. A volume the record calls not openable, a striped one (until #70),
-// or one with a segment on another physical volume, is flagged, and
+// order. A volume the record calls not openable, or one with a segment on
+// another physical volume, is flagged, and
 // get_img_info fails for it; the others give a pool image.
 void
 check_pool(const std::string &what, const TSK_POOL_INFO *pool,
@@ -161,8 +161,7 @@ check_pool(const std::string &what, const TSK_POOL_INFO *pool,
         CPPUNIT_ASSERT_EQUAL_MESSAGE(w, lv.name, std::string(vol->desc));
         CPPUNIT_ASSERT_MESSAGE(w, vol->password_hint == nullptr);
         CPPUNIT_ASSERT_MESSAGE(w, vol->prev == prev);
-        const bool openable =
-            lv.openable && lv.type == "linear" && !uses_another_pv(lv, pv.name);
+        const bool openable = lv.openable && !uses_another_pv(lv, pv.name);
         int flags = 0;
         if (!lv.visible) {
             flags |= TSK_POOL_VOLUME_FLAG_HIDDEN;
@@ -426,7 +425,7 @@ class Members {
 };
 
 // The pool of every member of a fixture's volume group against its record:
-// every volume listed; the linear ones (striped from #70) not flagged, with
+// every volume listed; the openable ones (linear and striped) not flagged, with
 // a pool image, img_offset plus the volume's size long, whose content
 // hashes to the record's; the others flagged, without one. Returns the
 // number of volumes read.
@@ -446,7 +445,7 @@ check_group(const std::string &what, const TSK_POOL_INFO *pool,
         const std::string w = what + " " + lv.name;
         CPPUNIT_ASSERT_MESSAGE(w, vol != nullptr);
         CPPUNIT_ASSERT_EQUAL_MESSAGE(w, lv.name, std::string(vol->desc));
-        const bool openable = lv.openable && lv.type == "linear";
+        const bool openable = lv.openable;
         CPPUNIT_ASSERT_EQUAL_MESSAGE(w,
             openable ? 0 : static_cast<int>(TSK_POOL_VOLUME_FLAG_NOT_OPENABLE),
             static_cast<int>(vol->flags));
@@ -531,8 +530,8 @@ class LvmOpenTest : public CppUnit::TestFixture {
                 }
             }
         }
-        // spanning: 2 from each side; striped: 2 from each side; nomda: 1.
-        CPPUNIT_ASSERT_EQUAL(9u, flagged_for_the_other_pv);
+        // spanning: 2 from each side; striped: 3 from each side; nomda: 1.
+        CPPUNIT_ASSERT_EQUAL(11u, flagged_for_the_other_pv);
     }
 
     // A physical volume without a metadata area has a label but no copy of
@@ -884,11 +883,40 @@ class LvmOpenTest : public CppUnit::TestFixture {
                 false},
             {"on a physical volume the metadata doesn't have", "\"pv0\", 0",
                 "\"pv7\", 0", false},
-            {"two stripes on the member (read from #70)",
-                "extent_count = 8\n\ntype = \"striped\"\nstripe_count = "
-                "1\n\nstripes = [\n\"pv0\", 0",
-                "extent_count = 8\n\ntype = \"striped\"\nstripe_count = "
-                "2\nstripe_size = 128\n\nstripes = [\n\"pv0\", 0, \"pv0\", 4",
+            {"two stripes on the member",
+                "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
+                "stripe_count = 2\nstripe_size = 128\n\nstripes = [\n\"pv0\", "
+                "0, "
+                "\"pv0\", 4",
+                true},
+            {"one stripe with a stripe size that would not fit (ignored)",
+                "stripe_count = 1\n", "stripe_count = 1\nstripe_size = 3\n",
+                true},
+            {"no stripes", "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
+                "stripe_count = 0\n\nstripes = [\n", false},
+            {"the second stripe past the end of the physical volume",
+                "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
+                "stripe_count = 2\nstripe_size = 128\n\nstripes = [\n\"pv0\", "
+                "0, "
+                "\"pv0\", 5",
+                false},
+            {"the second stripe on a physical volume the metadata doesn't have",
+                "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
+                "stripe_count = 2\nstripe_size = 128\n\nstripes = [\n\"pv0\", "
+                "0, "
+                "\"pv7\", 4",
+                false},
+            {"areas that don't divide into stripe units",
+                "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
+                "stripe_count = 2\nstripe_size = 3\n\nstripes = [\n\"pv0\", 0, "
+                "\"pv0\", 4",
+                false},
+            // 2^55 sectors: a stripe unit is 2^64 bytes.
+            {"stripe size in bytes overflows",
+                "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
+                "stripe_count = 2\nstripe_size = 36028797018963968\n\nstripes "
+                "= "
+                "[\n\"pv0\", 0, \"pv0\", 4",
                 false},
             {"two stripes with no stripe size",
                 "stripe_count = 1\n\nstripes = [\n\"pv0\", 0",
@@ -1047,8 +1075,8 @@ class LvmOpenTest : public CppUnit::TestFixture {
 
     // The members of a volume group of two physical volumes, opened
     // together with tsk_pool_open_img in either order (#69): one pool at
-    // the first member's offset that lists every volume; each linear volume
-    // (striped ones from #70) gives a pool image whose content hashes to
+    // the first member's offset that lists every volume; each openable volume
+    // (linear and striped) gives a pool image whose content hashes to
     // the record's, also the one with a segment on each member (spanning)
     // and the one on a member without a metadata area (nomda).
     void members_open_together_in_any_order()
@@ -1077,8 +1105,8 @@ class LvmOpenTest : public CppUnit::TestFixture {
             }
         }
         CPPUNIT_ASSERT_EQUAL(3u, groups); // spanning, striped, nomda
-        // spanning 3 and nomda 2, in two orders, as two types.
-        CPPUNIT_ASSERT_EQUAL(20u, read);
+        // spanning 3, striped 3 and nomda 2, in two orders, as two types.
+        CPPUNIT_ASSERT_EQUAL(32u, read);
     }
 
     // Members that carry different versions of the metadata: the one with

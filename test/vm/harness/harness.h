@@ -35,7 +35,14 @@ struct HarnessOptions {
     // record the file system it finds in pool volume `pool_volume` (needed;
     // no partitions or offsets).
     bool auto_walk = false;
+    // Write the volume list of the pool whose members are at the places
+    // above instead of a Manifest (#70): see write_pool_volumes. Excludes
+    // pool_volume and auto_walk.
+    bool list_pool_volumes = false;
 };
+
+// The first line of a pool volume list (--list-pool-volumes).
+extern const char POOL_VOLUMES_HEADER[];
 
 // Exit status of tsk-harness.
 enum HarnessExit {
@@ -55,13 +62,21 @@ bool parse_harness_args(const std::vector<std::string> &args,
 // reports a missing crtime as 0.
 Entry entry_from_meta(const std::string &path, const TSK_FS_META &meta);
 
+// Writes the volume list of an open pool: POOL_VOLUMES_HEADER, then one
+// line per volume in the pool's order, tab-separated: its pool volume
+// number (the fstools' -B), its name, "visible" or "hidden", "openable" or
+// "not-openable" (TSK_POOL_VOLUME_FLAG_HIDDEN, _NOT_OPENABLE).
+void write_pool_volumes(const TSK_POOL_INFO &pool, std::ostream &out);
+
 // Opens the image read-only, finds the file system (in the given partition,
 // at the given offset, or at offset 0; or in the given volume of the pool
 // whose members are there; or, for auto_walk, the one TskAuto finds in that
 // pool volume), walks every allocated entry from the root and hashes every
 // regular file. Writes the Manifest to `out`, or an !error Manifest if the
 // image, volume system, partition, pool, pool volume or file system cannot
-// be opened. Problems go to `err`. Returns a HarnessExit.
+// be opened. With list_pool_volumes, writes the pool's volume list instead
+// (write_pool_volumes), or the same !error Manifest if the pool cannot be
+// opened. Problems go to `err`. Returns a HarnessExit.
 int run_harness(
     const HarnessOptions &opts, std::ostream &out, std::ostream &err);
 

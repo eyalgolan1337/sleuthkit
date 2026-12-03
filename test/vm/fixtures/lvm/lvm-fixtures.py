@@ -268,13 +268,18 @@ def fixtures():
                  Image('spanning-pv1.img', PE_START + 16 * EXTENT)],
                 'two physical volumes: a linear volume spanning both, and one volume on each'),
         Fixture('striped', 'tsk_striped',
-                [PV('pv0', 'striped-pv0.img', 12), PV('pv1', 'striped-pv1.img', 12)],
+                [PV('pv0', 'striped-pv0.img', 20), PV('pv1', 'striped-pv1.img', 20)],
                 [LV('stripe64k', [Seg(0, 16, [('pv0', 0), ('pv1', 0)], 64 * KIB)], Ext4()),
-                 LV('stripe4k', [Seg(0, 8, [('pv0', 8), ('pv1', 8)], 4 * KIB)], Ext4())],
-                [Image('striped-pv0.img', PE_START + 12 * EXTENT),
-                 Image('striped-pv1.img', PE_START + 12 * EXTENT)],
-                'two stripes over two physical volumes: 64 KiB (the default) and '
-                '4 KiB (the smallest)'),
+                 LV('stripe4k', [Seg(0, 8, [('pv0', 8), ('pv1', 8)], 4 * KIB)], Ext4()),
+                 # The first stripe on the second physical volume.
+                 LV('mixed', [Seg(0, 4, [('pv0', 12)]),
+                              Seg(4, 8, [('pv1', 12), ('pv0', 16)], 128 * KIB),
+                              Seg(12, 4, [('pv1', 16)])], Ext4())],
+                [Image('striped-pv0.img', PE_START + 20 * EXTENT),
+                 Image('striped-pv1.img', PE_START + 20 * EXTENT)],
+                'two stripes over two physical volumes: 64 KiB (the default), '
+                '4 KiB (the smallest), and a volume whose linear segments enclose '
+                'a striped one of 128 KiB whose first stripe is on pv1'),
         Fixture('hidden', 'tsk_hidden',
                 [PV('pv0', 'hidden.img', 24)],
                 [LV('data', [Seg(0, 8, [('pv0', 0)])], Ext4())] +

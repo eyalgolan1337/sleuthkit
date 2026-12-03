@@ -22,6 +22,9 @@ const char USAGE[] =
     "Usage: tsk-harness [--partition N... | --offset BYTES...]\n"
     "                   [--pool-volume N] [-o FILE] IMAGE...\n"
     "       tsk-harness --auto --pool-volume N [-o FILE] IMAGE...\n"
+    "       tsk-harness --list-pool-volumes [--partition N... | --offset "
+    "BYTES...]\n"
+    "                   [-o FILE] IMAGE...\n"
     "\n"
     "Writes a Manifest of the file system in a disk image (raw, .vmdk or any\n"
     "other format libtsk opens; several IMAGE arguments are the segments of\n"
@@ -43,6 +46,9 @@ const char USAGE[] =
     "  --auto          walk the whole image with TskAuto (volume systems,\n"
     "                  pools and their volumes) and write the file system\n"
     "                  it finds in pool volume N (--pool-volume)\n"
+    "  --list-pool-volumes  write the volume list of the pool whose members\n"
+    "                  start there instead of a Manifest: per volume, its\n"
+    "                  -B number, name, visible|hidden, openable|not-openable\n"
     "  -o FILE         write the Manifest to FILE instead of standard output\n"
     "  -h, --help      show this help\n";
 
@@ -473,6 +479,10 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
             opts.auto_walk = true;
             continue;
         }
+        if (a == "--list-pool-volumes") {
+            opts.list_pool_volumes = true;
+            continue;
+        }
         if (a == "-o" || a == "--offset" || a == "--partition" ||
             a == "--pool-volume") {
             if (i + 1 >= args.size()) {
@@ -520,8 +530,12 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
         error = "--partition and --offset exclude each other";
         return false;
     }
+    if (opts.list_pool_volumes && (opts.pool_volume != 0 || opts.auto_walk)) {
+        error = "--list-pool-volumes excludes --pool-volume and --auto";
+        return false;
+    }
     if ((opts.offsets.size() > 1 || opts.partitions.size() > 1) &&
-        opts.pool_volume == 0) {
+        opts.pool_volume == 0 && !opts.list_pool_volumes) {
         error = "several --partition or --offset options are the members of "
                 "a pool: --pool-volume is missing";
         return false;
@@ -565,6 +579,25 @@ entry_from_meta(const std::string &path, const TSK_FS_META &meta)
         e.has_target = true;
     }
     return e;
+}
+
+const char POOL_VOLUMES_HEADER[] = "#tsk-pool-volumes v1";
+
+void
+write_pool_volumes(const TSK_POOL_INFO &pool, std::ostream &out)
+{
+    out << POOL_VOLUMES_HEADER << "\n";
+    for (const TSK_POOL_VOLUME_INFO *vol = pool.vol_list; vol != nullptr;
+        vol = vol->next) {
+        out << vol->block << "\t" << (vol->desc ? vol->desc : "") << "\t"
+            << ((vol->flags & TSK_POOL_VOLUME_FLAG_HIDDEN) ? "hidden"
+                                                           : "visible")
+            << "\t"
+            << ((vol->flags & TSK_POOL_VOLUME_FLAG_NOT_OPENABLE)
+                       ? "not-openable"
+                       : "openable")
+            << "\n";
+    }
 }
 
 int
@@ -627,6 +660,18 @@ run_harness(const HarnessOptions &opts, std::ostream &out, std::ostream &err)
     }
     if (starts.empty()) {
         starts.push_back(0);
+    }
+
+    if (opts.list_pool_volumes) {
+        std::vector<TSK_IMG_INFO *> members(starts.size(), img.get());
+        tsk_error_reset();
+        pool.reset(tsk_pool_open_img(static_cast<int>(members.size()),
+            members.data(), starts.data(), TSK_POOL_TYPE_DETECT));
+        if (!pool) {
+            return whole_run_error(out, err, "pool-open", tsk_error_text());
+        }
+        write_pool_volumes(*pool, out);
+        return HARNESS_OK;
     }
 
     if (opts.pool_volume != 0) {

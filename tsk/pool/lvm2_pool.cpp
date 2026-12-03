@@ -182,25 +182,44 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
     }
     uint64_t next_extent = 0;
     for (const LVM2Segment &seg : lv.segments) {
-        if ((seg.type != "striped" && seg.type != "linear") ||
-            seg.stripes.size() != 1 || seg.start_extent != next_extent) {
+        const uint64_t stripes = seg.stripes.size();
+        if ((seg.type != "striped" && seg.type != "linear") || stripes == 0 ||
+            seg.start_extent != next_extent ||
+            seg.extent_count % stripes != 0) {
             return false;
         }
         next_extent += seg.extent_count;
-        const LVM2Stripe &stripe = seg.stripes[0];
-        const Member *const member = find_member(stripe.pv_name);
-        if (member == nullptr ||
-            member->pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
-            return false;
+        // Each stripe is an area of this many extents on its physical
+        // volume.
+        const uint64_t area_extents = seg.extent_count / stripes;
+        if (stripes > 1) {
+            // The volume's bytes go to the stripes in turn, stripe_size
+            // sectors at a time, and each area holds a whole number of
+            // them (as device-mapper's striped target requires).
+            if (seg.stripe_size == 0 ||
+                seg.stripe_size > UINT64_MAX / LVM2_SECTOR_SIZE ||
+                area_extents > UINT64_MAX / extent_bytes() ||
+                area_extents * extent_bytes() %
+                        (seg.stripe_size * LVM2_SECTOR_SIZE) !=
+                    0) {
+                return false;
+            }
         }
-        const uint64_t max_bytes =
-            static_cast<uint64_t>(INT64_MAX - member->offset);
-        if (member->pe_start_bytes() > max_bytes ||
-            stripe.start_extent > member->pv->pe_count ||
-            seg.extent_count > member->pv->pe_count - stripe.start_extent ||
-            stripe.start_extent + seg.extent_count >
-                (max_bytes - member->pe_start_bytes()) / extent_bytes()) {
-            return false;
+        for (const LVM2Stripe &stripe : seg.stripes) {
+            const Member *const member = find_member(stripe.pv_name);
+            if (member == nullptr ||
+                member->pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
+                return false;
+            }
+            const uint64_t max_bytes =
+                static_cast<uint64_t>(INT64_MAX - member->offset);
+            if (member->pe_start_bytes() > max_bytes ||
+                stripe.start_extent > member->pv->pe_count ||
+                area_extents > member->pv->pe_count - stripe.start_extent ||
+                stripe.start_extent + area_extents >
+                    (max_bytes - member->pe_start_bytes()) / extent_bytes()) {
+                return false;
+            }
         }
     }
     return true;
@@ -228,21 +247,34 @@ LVM2Pool::read_volume(
         });
     --seg;
 
-    // Openable: each segment's physical volume is a member.
-    const Member *member = find_member(seg->stripes[0].pv_name);
     size_t done = 0;
     while (done < len) {
         const uint64_t pos = offset + done;
         while (pos >= (seg->start_extent + seg->extent_count) * extent_bytes) {
             ++seg;
-            member = find_member(seg->stripes[0].pv_name);
         }
         const uint64_t in_seg = pos - seg->start_extent * extent_bytes;
-        const uint64_t seg_left = seg->extent_count * extent_bytes - in_seg;
+        // Where pos is in which stripe's area, and how many bytes from
+        // there on are in that area in a row.
+        size_t stripe = 0;
+        uint64_t in_area = in_seg;
+        uint64_t run = seg->extent_count * extent_bytes - in_seg;
+        const uint64_t stripes = seg->stripes.size();
+        if (stripes > 1) {
+            const uint64_t unit_bytes = seg->stripe_size * LVM2_SECTOR_SIZE;
+            const uint64_t unit = in_seg / unit_bytes;
+            const uint64_t in_unit = in_seg % unit_bytes;
+            stripe = static_cast<size_t>(unit % stripes);
+            in_area = unit / stripes * unit_bytes + in_unit;
+            run = unit_bytes - in_unit;
+        }
+        // Openable: each stripe's physical volume is a member.
+        const LVM2Stripe &area = seg->stripes[stripe];
+        const Member *const member = find_member(area.pv_name);
         const size_t chunk =
-            static_cast<size_t>(std::min<uint64_t>(len - done, seg_left));
+            static_cast<size_t>(std::min<uint64_t>(len - done, run));
         const uint64_t pv_pos = member->pe_start_bytes() +
-            seg->stripes[0].start_extent * extent_bytes + in_seg;
+            area.start_extent * extent_bytes + in_area;
         const ssize_t n = tsk_img_read(member->img,
             member->offset + static_cast<TSK_OFF_T>(pv_pos), buf + done, chunk);
         if (n < 0) {

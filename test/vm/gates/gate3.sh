@@ -304,6 +304,57 @@ gate3_pstat() {
     [[ -n $ok ]]
 }
 
+# The pool volume flags check (#70) of one side: the harness's volume list
+# of the pool of all the volume group's physical volumes (collect-vm.sh
+# pstat_check, run-pstat.sh, tsk-harness --list-pool-volumes) against the
+# metadata the guest's LVM tools wrote (vgcfgbackup): every volume in the
+# metadata's order with its -B number, hidden exactly when LVM doesn't show
+# it, and not openable exactly when a segment is of a type other than
+# striped or linear (lib/pstat_check.py compare-volumes).
+gate3_pool_volumes() {
+    local side=$1 gdir=$RUN_DIR/vm/pstat/guest dir=$RUN_DIR/vm/pstat/$1 name rc secs line ok=1
+    local what="$LVM_VG, partitions $LVM_POOL_MEMBERS of /dev/$LVM_DISK"
+    vm_require_collected || return 1
+    if [[ ! -s $gdir/steps.tsv || ! -s $dir/steps.tsv ]]; then
+        item_fail "$what: not checked: the collection of the VM's results stopped before it (see the Validation VM check)"
+        return 1
+    fi
+    IFS=$'\t' read -r name rc secs <"$gdir/steps.tsv"
+    echo "== Ground truth and the Guest side: step $name (exit status $rc, ${secs}s)"
+    cat "$gdir/pstat.log"
+    if [[ ! -s $gdir/vgcfgbackup.txt ]]; then
+        item_fail "$what: no Ground truth: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
+        return 1
+    fi
+    if [[ $side == host ]]; then
+        what="$LVM_VG, partitions $LVM_POOL_MEMBERS of the LVM disk's .vmdk"
+        vm_host_run "$dir" "$what" || return 1
+    elif [[ $rc != 0 ]]; then
+        item_fail "$what: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
+        return 1
+    fi
+    if [[ ! -f $dir/pool-volumes.out || ! -f $dir/pool-volumes.status ]]; then
+        item_fail "$what: the harness did not list the volumes (see the log)"
+        return 1
+    fi
+    echo "== tsk-harness --list-pool-volumes (exit status $(<"$dir/pool-volumes.status"))"
+    cat "$dir/pool-volumes.out" "$dir/pool-volumes.err" 2>/dev/null
+    if [[ $(<"$dir/pool-volumes.status") != 0 ]]; then
+        item_fail "$what: the harness failed (exit $(<"$dir/pool-volumes.status")): $(tail -n1 "$dir/pool-volumes.err")"
+        ok=
+    fi
+    echo "== comparison with vgcfgbackup"
+    while IFS= read -r line; do
+        echo "$line"
+        case $line in
+        'OK   '*) item_note "$what: ${line#OK   }" ;;
+        'FAIL '*) item_fail "$what: ${line#FAIL }"; ok= ;;
+        *) item_fail "$what: pstat_check.py: $line"; ok= ;;
+        esac
+    done < <("$VALIDATE_LIB/pstat_check.py" compare-volumes "$gdir/vgcfgbackup.txt" "$dir/pool-volumes.out" 2>&1)
+    [[ -n $ok ]]
+}
+
 # The VM cross-check of the LVM Fixture images (#65): what the guest's real
 # LVM tools saw on each fixture (collect-vm.sh, tsk-validate.sh lvm-fixture)
 # against the generator's record: every volume listed with its size, every
@@ -387,6 +438,10 @@ gate_3() {
         gate3_pstat guest
     run_check pstat-host "Pool volume list, Host side: pstat, $LVM_VG (partition $LVM_PSTAT_MEMBER of the LVM disk's .vmdk)" \
         gate3_pstat host
+    run_check pool-volumes-guest "Pool volume flags, Guest side: $LVM_VG (partitions $LVM_POOL_MEMBERS of /dev/$LVM_DISK)" \
+        gate3_pool_volumes guest
+    run_check pool-volumes-host "Pool volume flags, Host side: $LVM_VG (partitions $LVM_POOL_MEMBERS of the LVM disk's .vmdk)" \
+        gate3_pool_volumes host
     run_check lvm-fixtures "LVM fixture images in real LVM (Validation VM)" gate3_lvm_fixtures
     gate_end
 }
