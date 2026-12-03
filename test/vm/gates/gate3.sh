@@ -252,14 +252,16 @@ gate3_tool() {
     ((rc == 0))
 }
 
-# The pool volume list check (#66) of one side: pstat's output for the
-# volume group's first physical volume (collect-vm.sh pstat_check,
-# run-pstat.sh) against the metadata the guest's LVM tools wrote
-# (vgcfgbackup): the volume group's identifier, then every volume's
-# identifier and name in the metadata's order (lib/pstat_check.py).
-gate3_pstat() {
-    local side=$1 gdir=$RUN_DIR/vm/pstat/guest dir=$RUN_DIR/vm/pstat/$1 name rc secs line ok=1
-    local what="$LVM_VG, partition $LVM_PSTAT_MEMBER of /dev/$LVM_DISK"
+# gate3_vgcfgbackup_check SIDE WHERE BASE TOOL COMMAND [WARN-STDERR]: one side
+# of a check of the volume group against the metadata the guest's LVM tools
+# wrote (vgcfgbackup; collect-vm.sh pstat_check, run-pstat.sh): TOOL ran on
+# WHERE of /dev/sdb or of the LVM disk's .vmdk, its output in BASE.out,
+# BASE.err and BASE.status, compared by lib/pstat_check.py COMMAND. With
+# WARN-STDERR, output on standard error is a warning.
+gate3_vgcfgbackup_check() {
+    local side=$1 where=$2 base=$3 tool=$4 command=$5 warn_stderr=${6:-}
+    local gdir=$RUN_DIR/vm/pstat/guest dir=$RUN_DIR/vm/pstat/$1 name rc secs line ok=1
+    local what="$LVM_VG, $where of /dev/$LVM_DISK" status
     vm_require_collected || return 1
     if [[ ! -s $gdir/steps.tsv || ! -s $dir/steps.tsv ]]; then
         item_fail "$what: not checked: the collection of the VM's results stopped before it (see the Validation VM check)"
@@ -273,24 +275,24 @@ gate3_pstat() {
         return 1
     fi
     if [[ $side == host ]]; then
-        what="$LVM_VG, partition $LVM_PSTAT_MEMBER of the LVM disk's .vmdk"
+        what="$LVM_VG, $where of the LVM disk's .vmdk"
         vm_host_run "$dir" "$what" || return 1
     elif [[ $rc != 0 ]]; then
         item_fail "$what: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
         return 1
     fi
-    if [[ ! -f $dir/pstat.out || ! -f $dir/pstat.status ]]; then
-        item_fail "$what: pstat did not run (see the log)"
+    if [[ ! -f $dir/$base.out || ! -f $dir/$base.status ]]; then
+        item_fail "$what: $tool did not run (see the log)"
         return 1
     fi
-    echo "== pstat (exit status $(<"$dir/pstat.status"))"
-    cat "$dir/pstat.out" "$dir/pstat.err" 2>/dev/null
-    if [[ $(<"$dir/pstat.status") != 0 ]]; then
-        item_fail "$what: pstat failed (exit $(<"$dir/pstat.status")): $(head -n1 "$dir/pstat.err")"
+    status=$(<"$dir/$base.status")
+    echo "== $tool (exit status $status)"
+    cat "$dir/$base.out" "$dir/$base.err" 2>/dev/null
+    if [[ $status != 0 ]]; then
+        item_fail "$what: $tool failed (exit $status): $(tail -n1 "$dir/$base.err")"
         ok=
-    fi
-    if [[ -s $dir/pstat.err && $(<"$dir/pstat.status") == 0 ]]; then
-        item_warn "$what: pstat wrote to standard error: $(head -n1 "$dir/pstat.err")"
+    elif [[ -n $warn_stderr && -s $dir/$base.err ]]; then
+        item_warn "$what: $tool wrote to standard error: $(head -n1 "$dir/$base.err")"
     fi
     echo "== comparison with vgcfgbackup"
     while IFS= read -r line; do
@@ -300,59 +302,28 @@ gate3_pstat() {
         'FAIL '*) item_fail "$what: ${line#FAIL }"; ok= ;;
         *) item_fail "$what: pstat_check.py: $line"; ok= ;;
         esac
-    done < <("$VALIDATE_LIB/pstat_check.py" compare "$gdir/vgcfgbackup.txt" "$dir/pstat.out" 2>&1)
+    done < <("$VALIDATE_LIB/pstat_check.py" "$command" "$gdir/vgcfgbackup.txt" "$dir/$base.out" 2>&1)
     [[ -n $ok ]]
 }
 
+# The pool volume list check (#66) of one side: pstat's output for the
+# volume group's first physical volume against vgcfgbackup: the volume
+# group's identifier, then every volume's identifier and name in the
+# metadata's order (lib/pstat_check.py compare).
+gate3_pstat() {
+    gate3_vgcfgbackup_check "$1" "partition $LVM_PSTAT_MEMBER" pstat pstat compare warn-stderr
+}
+
 # The pool volume flags check (#70) of one side: the harness's volume list
-# of the pool of all the volume group's physical volumes (collect-vm.sh
-# pstat_check, run-pstat.sh, tsk-harness --list-pool-volumes) against the
-# metadata the guest's LVM tools wrote (vgcfgbackup): every volume in the
-# metadata's order with its -B number, hidden exactly when LVM doesn't show
-# it, and not openable exactly when a segment is of a type other than
-# striped or linear (lib/pstat_check.py compare-volumes).
+# of the pool of all the volume group's physical volumes (tsk-harness
+# --list-pool-volumes) against vgcfgbackup: every volume in the metadata's
+# order with its -B number, hidden exactly when LVM doesn't show it, and not
+# openable exactly when a segment is of a type other than striped or linear
+# (lib/pstat_check.py compare-volumes). The harness's standard error is its
+# progress, not a warning.
 gate3_pool_volumes() {
-    local side=$1 gdir=$RUN_DIR/vm/pstat/guest dir=$RUN_DIR/vm/pstat/$1 name rc secs line ok=1
-    local what="$LVM_VG, partitions $LVM_POOL_MEMBERS of /dev/$LVM_DISK"
-    vm_require_collected || return 1
-    if [[ ! -s $gdir/steps.tsv || ! -s $dir/steps.tsv ]]; then
-        item_fail "$what: not checked: the collection of the VM's results stopped before it (see the Validation VM check)"
-        return 1
-    fi
-    IFS=$'\t' read -r name rc secs <"$gdir/steps.tsv"
-    echo "== Ground truth and the Guest side: step $name (exit status $rc, ${secs}s)"
-    cat "$gdir/pstat.log"
-    if [[ ! -s $gdir/vgcfgbackup.txt ]]; then
-        item_fail "$what: no Ground truth: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
-        return 1
-    fi
-    if [[ $side == host ]]; then
-        what="$LVM_VG, partitions $LVM_POOL_MEMBERS of the LVM disk's .vmdk"
-        vm_host_run "$dir" "$what" || return 1
-    elif [[ $rc != 0 ]]; then
-        item_fail "$what: the guest's step failed (exit $rc): $(tail -n1 "$gdir/pstat.log")"
-        return 1
-    fi
-    if [[ ! -f $dir/pool-volumes.out || ! -f $dir/pool-volumes.status ]]; then
-        item_fail "$what: the harness did not list the volumes (see the log)"
-        return 1
-    fi
-    echo "== tsk-harness --list-pool-volumes (exit status $(<"$dir/pool-volumes.status"))"
-    cat "$dir/pool-volumes.out" "$dir/pool-volumes.err" 2>/dev/null
-    if [[ $(<"$dir/pool-volumes.status") != 0 ]]; then
-        item_fail "$what: the harness failed (exit $(<"$dir/pool-volumes.status")): $(tail -n1 "$dir/pool-volumes.err")"
-        ok=
-    fi
-    echo "== comparison with vgcfgbackup"
-    while IFS= read -r line; do
-        echo "$line"
-        case $line in
-        'OK   '*) item_note "$what: ${line#OK   }" ;;
-        'FAIL '*) item_fail "$what: ${line#FAIL }"; ok= ;;
-        *) item_fail "$what: pstat_check.py: $line"; ok= ;;
-        esac
-    done < <("$VALIDATE_LIB/pstat_check.py" compare-volumes "$gdir/vgcfgbackup.txt" "$dir/pool-volumes.out" 2>&1)
-    [[ -n $ok ]]
+    gate3_vgcfgbackup_check "$1" "partitions $LVM_POOL_MEMBERS" pool-volumes \
+        "tsk-harness --list-pool-volumes" compare-volumes
 }
 
 # The VM cross-check of the LVM Fixture images (#65): what the guest's real

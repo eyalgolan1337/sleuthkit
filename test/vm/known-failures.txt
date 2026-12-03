@@ -65,10 +65,10 @@ fls-host       sda5       /corpus/special/socket                        type    
 
 # Gate 4, Best-effort checks (best-effort-guest, best-effort-host): none.
 
-# The LVM volumes of the second disk (#65). Since #67 libtsk reads the
-# linear volumes that lie on the physical volume the pool is opened from
-# (xfs, control, segmented), since #69 the one on both (spanning), since
-# #70 the striped one (striped, XFS: no Known failure). Their Test corpus shows what it shows on the
+# The LVM volumes of the second disk (#65). libtsk reads the linear volumes
+# that lie on the physical volume the pool is opened from (xfs, control,
+# segmented) since #67, the one on both (spanning) since #69 and the
+# striped one (striped, XFS, with no Known failure) since #70. Their Test corpus shows what it shows on the
 # partitions above: fls's socket type on all three, and on the ext4 Control
 # volume (control) the ext4 defects #30, #31 and #32, whose phantom names
 # differ from sda6's (fls prints the 0x01 and 0x02 as ^).

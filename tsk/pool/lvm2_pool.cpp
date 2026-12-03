@@ -199,7 +199,7 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
             if (seg.stripe_size == 0 ||
                 seg.stripe_size > UINT64_MAX / LVM2_SECTOR_SIZE ||
                 area_extents > UINT64_MAX / extent_bytes() ||
-                area_extents * extent_bytes() %
+                (area_extents * extent_bytes()) %
                         (seg.stripe_size * LVM2_SECTOR_SIZE) !=
                     0) {
                 return false;
@@ -254,25 +254,25 @@ LVM2Pool::read_volume(
             ++seg;
         }
         const uint64_t in_seg = pos - seg->start_extent * extent_bytes;
-        // Where pos is in which stripe's area, and how many bytes from
-        // there on are in that area in a row.
-        size_t stripe = 0;
+        // Which stripe's area pos is in, where in it, and how many bytes
+        // from there on are in that area in a row.
+        size_t area_index = 0;
         uint64_t in_area = in_seg;
-        uint64_t run = seg->extent_count * extent_bytes - in_seg;
+        uint64_t area_run = seg->extent_count * extent_bytes - in_seg;
         const uint64_t stripes = seg->stripes.size();
         if (stripes > 1) {
             const uint64_t unit_bytes = seg->stripe_size * LVM2_SECTOR_SIZE;
             const uint64_t unit = in_seg / unit_bytes;
             const uint64_t in_unit = in_seg % unit_bytes;
-            stripe = static_cast<size_t>(unit % stripes);
+            area_index = static_cast<size_t>(unit % stripes);
             in_area = unit / stripes * unit_bytes + in_unit;
-            run = unit_bytes - in_unit;
+            area_run = unit_bytes - in_unit;
         }
         // Openable: each stripe's physical volume is a member.
-        const LVM2Stripe &area = seg->stripes[stripe];
+        const LVM2Stripe &area = seg->stripes[area_index];
         const Member *const member = find_member(area.pv_name);
         const size_t chunk =
-            static_cast<size_t>(std::min<uint64_t>(len - done, run));
+            static_cast<size_t>(std::min<uint64_t>(len - done, area_run));
         const uint64_t pv_pos = member->pe_start_bytes() +
             area.start_extent * extent_bytes + in_area;
         const ssize_t n = tsk_img_read(member->img,

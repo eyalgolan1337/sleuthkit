@@ -486,6 +486,7 @@ class LvmOpenTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(metadata_text_syntax);
     CPPUNIT_TEST(metadata_text_that_is_no_volume_group);
     CPPUNIT_TEST(segments_that_cannot_be_opened);
+    CPPUNIT_TEST(stripe_size_that_is_not_a_power_of_two);
     CPPUNIT_TEST(member_unknown_to_the_metadata);
     CPPUNIT_TEST(pool_type_names);
     CPPUNIT_TEST(not_a_pool);
@@ -854,6 +855,78 @@ class LvmOpenTest : public CppUnit::TestFixture {
         for (const auto &c : cases) {
             CPPUNIT_ASSERT_MESSAGE(
                 c.what, !opens_with_text(c.what, replaced(text, c.from, c.to)));
+        }
+    }
+
+    // A striped segment whose stripe size is not a power of two, both
+    // stripes on the member: the fixture "wrapped" (pe_start 1 MiB, extents
+    // of 1 MiB) with its volume made 6 extents of 2 stripes of 3 sectors
+    // (1536 bytes), the areas at extents 0 and 3, and every 4-byte word of
+    // those extents holding its own byte offset from pe_start. The volume
+    // is the areas' units taken in turn, unit by unit.
+    void stripe_size_that_is_not_a_power_of_two()
+    {
+        const uint32_t unit = 3 * 512;
+        const uint32_t area1 = 3 << 20; // extent 3
+        const uint32_t size = 6 << 20;
+        std::string image = read_file(pooltest::data_path("lvm/wrapped.img"));
+        set_metadata_text(image,
+            replaced(metadata_text(image),
+                "extent_count = 8\n\ntype = \"striped\"\nstripe_count = "
+                "1\n\nstripes = [\n\"pv0\", 0",
+                "extent_count = 6\n\ntype = \"striped\"\nstripe_count = "
+                "2\nstripe_size = 3\n\nstripes = [\n\"pv0\", 0, \"pv0\", 3"));
+        const size_t pe_start = 1 << 20;
+        for (uint32_t off = 0; off < size; off += 4) {
+            put_le32(image, pe_start + off, off);
+        }
+        const ChangedImage changed("odd-stripes.img", image);
+        const ImgPtr img = open_path(changed.path());
+        tsk_error_reset();
+        const PoolPtr pool(
+            tsk_pool_open_img_sing(img.get(), 0, TSK_POOL_TYPE_LVM));
+        CPPUNIT_ASSERT(pool != nullptr);
+        CPPUNIT_ASSERT_EQUAL(0, static_cast<int>(pool->vol_list->flags));
+        const ImgPtr vol(pool->get_img_info(pool.get(), 1));
+        CPPUNIT_ASSERT(vol != nullptr);
+        CPPUNIT_ASSERT_EQUAL(TSK_OFF_T(size), vol->size);
+
+        std::string content(size, '\0');
+        CPPUNIT_ASSERT_EQUAL(static_cast<ssize_t>(size),
+            tsk_img_read(vol.get(), 0, &content[0], size));
+        // Where byte `at` of the volume is on the physical volume.
+        const auto pv_offset = [&content](uint32_t at) {
+            return static_cast<uint32_t>(le(content, at, 4));
+        };
+        CPPUNIT_ASSERT_EQUAL(uint32_t(0), pv_offset(0));
+        CPPUNIT_ASSERT_EQUAL(uint32_t(1532), pv_offset(1532));
+        CPPUNIT_ASSERT_EQUAL(area1, pv_offset(1536));          // unit 1
+        CPPUNIT_ASSERT_EQUAL(uint32_t(1536), pv_offset(3072)); // unit 2
+        CPPUNIT_ASSERT_EQUAL(area1 + 3072 + 100, pv_offset(5 * 1536 + 100));
+        CPPUNIT_ASSERT_EQUAL(area1 + area1 - 4, pv_offset(size - 4));
+        for (uint32_t u = 0; u < size / unit; ++u) {
+            const uint32_t area = u % 2 == 0 ? 0 : area1;
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                std::to_string(u), area + u / 2 * unit, pv_offset(u * unit));
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(std::to_string(u),
+                area + u / 2 * unit + unit - 4, pv_offset(u * unit + unit - 4));
+        }
+
+        // Reads that start and end inside units, through tsk_img_read's
+        // cache (whose 64 KiB blocks don't divide into units) and past it.
+        const struct {
+            uint32_t at;
+            size_t len;
+        } reads[] = {{1535, 2}, {1000, 3000}, {65536 - 7, 20}, {7777, 65000},
+            {100, 300000}, {size - 1537, 1537}};
+        for (const auto &r : reads) {
+            const ImgPtr again(pool->get_img_info(pool.get(), 1));
+            std::string got(r.len, '\0');
+            const std::string what =
+                "at " + std::to_string(r.at) + " len " + std::to_string(r.len);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(what, static_cast<ssize_t>(r.len),
+                tsk_img_read(again.get(), r.at, &got[0], r.len));
+            CPPUNIT_ASSERT_MESSAGE(what, got == content.substr(r.at, r.len));
         }
     }
 
