@@ -71,8 +71,11 @@ findFilesInVs(start, vtype)
       tsk_vs_part_walk(all partitions, volume filter flags) -> for each partition:
           filterVol(part)                  SKIP -> next partition, STOP -> end walk
           offset = part->start * vs->block_size
-          hasPool(offset) ? findFilesInPool(offset)
-                          : findFilesInFsRet(offset, TSK_FS_TYPE_DETECT)
+          hasPool(offset):
+              an LVM volume group already walked from another partition -> next partition
+              findFilesInPool(offset), an LVM pool with the group's other partitions as members
+          no pool, but a physical volume of an LVM group in another partition -> next partition
+          otherwise findFilesInFsRet(offset, TSK_FS_TYPE_DETECT)
 
 findFilesInPool(start, ptype)
   filterPool(pool)                         SKIP -> return TSK_OK, STOP -> return TSK_STOP
@@ -104,6 +107,14 @@ findFilesInFs / findFilesInFsRet (start, ftype)
 Callback order for one image is therefore: `filterVs` once, then for each partition `filterVol`, then (`filterPool`, `filterPoolVol` per pool volume) or nothing, then `filterFs`, then `processFile` for each directory entry in directory-walk order. On an image with no volume system, `filterVs` and `filterVol` are never called.
 
 `hasPool(start)` probes by opening and immediately closing a pool at that offset.
+
+**LVM volume groups** (the fork's, #69). In a volume system walk, a volume group is one pool, walked once:
+
+- The pool is opened at the first partition the walk reaches that holds a physical volume with metadata (`hasPool` is true there). `findFilesInPoolInt` then adds, one at a time, every other partition of the same volume system (of the kinds set with `setVolFilterFlags`) that opens together with the members so far as one LVM pool: the group's other physical volumes, also those without a metadata area. A candidate that does not fit (not a physical volume, another group's, the same physical volume a second time) is left out. `filterVol` is not asked about the partitions added as members. `pool->img_offset` is the offset of the partition the group was found at.
+- A later partition of the same group is not walked again: `vsWalkCb` skips a partition that opens as one LVM pool together with the `img_offset` of an LVM pool already in `m_poolInfos`. A pool is only there once it was walked, so if the subclass skipped the group's first partition (`filterVol`), the group is walked whole from its next partition with metadata; and a second `findFilesInImg` on the same open image walks every group again, once.
+- A partition that is no pool alone but opens as an LVM pool together with another partition (a physical volume without a metadata area) is not tried as a file system, so it registers no "Cannot determine file system type" error.
+
+This uses the public pool API only (`tsk_pool_open_img` with `TSK_POOL_TYPE_LVM`); `TskAuto` has no new data members. Every probe is a pool open that fails after reading a label, so an image with no LVM pays a few sector reads per partition pair.
 
 ### Filter callbacks and their return values
 
@@ -413,7 +424,7 @@ All items were confirmed by reading the cited source and re-checked against 4.15
 
 1. **`TskAuto::findFilesInPool` returns `TSK_RETVAL_ENUM` values in a `uint8_t`** (`auto.cpp`, around line 446). It returns `TSK_OK` (0), `TSK_ERR` (1) or `TSK_STOP` (3), while its comment promises 1/0. A caller that treats non-zero as an error misreads a stop as an error. Compare with `TSK_STOP` explicitly, as `TskAuto::vsWalkCb` does.
 2. **`TskAuto::findFilesInFs(TSK_OFF_T, TSK_FS_TYPE_ENUM, TSK_INUM_T)` mishandles external file systems** (`auto.cpp`, around line 650). When a file system from `setExternalFileSystemList` matches the offset, it walks from the root inode instead of `a_inum`, and returns a `TSK_RETVAL_ENUM` value (so `TSK_STOP` comes back as 3) instead of 0/1.
-3. **`findFilesInPool` opens one pool per LVM physical volume** (`auto.cpp`, the LVM branch, #68). `vsWalkCb` and `findFilesInVs` call it for each place that holds a pool, so the physical volumes of one volume group are opened as separate pools: the group's volumes are passed to `filterPool`/`filterPoolVol` once per physical volume found, and a volume that needs another physical volume is registered as an error from each (grouping by volume group: #69). For any pool type other than APFS and LVM it registers `TSK_ERR_POOL_UNSUPTYPE`. `TskAutoDb` records what this walk finds with wrong layouts (`vs-and-pool.md`, "Known defects and traps", #77).
+3. **LVM volume groups are put together from one volume system only** (`auto.cpp`: `vsWalkCb`, `findFilesInPoolInt`, #69). The public `findFilesInPool(start[, ptype])` and the whole-disk fallback of `findFilesInVs` open the one physical volume at `start`; only the volume system walk adds the group's other partitions (see "LVM volume groups" above). A group with members in a nested volume system, or on another disk image, is walked from what is found, and each volume on a missing member is one registered error. A subclass whose `filterPool` answers SKIP for a group is asked again from each further partition of it that holds metadata. For any pool type other than APFS and LVM `findFilesInPool` registers `TSK_ERR_POOL_UNSUPTYPE`. `TskAutoDb` records what this walk finds with wrong layouts (`vs-and-pool.md`, "Known defects and traps", #77).
 4. **`findFilesInPool` closes the pool when `filterPool` returns SKIP or STOP** (`auto.cpp`). This is a fork fix (#66): upstream 4.15.0 returns without closing the pool or storing it in `m_poolInfos`, so with the default `filterPool` (SKIP) it leaks every pool found in the image. Do not keep the `TSK_POOL_INFO *` that `filterPool` receives. `unit_tests/pool/auto_pool_test.cpp` covers it and the LVM walk.
 5. **`findFilesInVs` leaks the volume system when `filterVs` returns SKIP or STOP, or when the stop flag is already set** (`auto.cpp`, the early `return` after `filterVs`; the `tsk_vs_close` calls come only after `tsk_vs_part_walk`).
 6. **`findFilesInVs` ignores the return value of its fallback calls** to `findFilesInPool` and `findFilesInFs` when no volume system is found, so a `TSK_STOP` from the fallback is visible only through `getStopProcessing()`. This includes an LVM physical volume on a whole disk: a `filterPoolVol` STOP ends the pool's walk, but `findFilesInImg` returns 0 (or 1 for earlier errors), not `TSK_STOP`.

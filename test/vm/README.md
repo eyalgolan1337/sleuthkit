@@ -81,7 +81,7 @@ A **Strict check** compares TSK's view of a frozen file system with **Ground tru
 
 Since #43 `/data` and `/data-compat` pass with no XFS [Known failure](#known-failure-list): libtsk reads XFS inodes, content, directories of every format and symlink targets, so every entry and every compared field matches (while XFS support was being built, #11, each step's Known failures named what libtsk couldn't do yet). The only line left for them is `fls` printing a socket as `s/h`, an upstream output defect that the Control file system shows too. `/` and `/boot` are in use and can't be frozen; they get [Best-effort checks in gate 4](#gate-4-best-effort-checks).
 
-The [LVM volumes](#the-lvm-volumes) of the second disk get Strict checks too: `tskvg-xfs` (`/lvm/xfs`), `tskvg-control` (`/lvm/control`), `tskvg-segmented` (`/lvm/segmented`), `tskvg-spanning` (`/lvm/spanning`) and `tskvg-striped` (`/lvm/striped`). libtsk reads the linear volumes on one physical volume since #67 (`xfs`, `control`, `segmented`); the checks of the volumes it can't read yet are Known failures that name the step that removes them (#6).
+The [LVM volumes](#the-lvm-volumes) of the second disk get Strict checks too: `tskvg-xfs` (`/lvm/xfs`), `tskvg-control` (`/lvm/control`), `tskvg-segmented` (`/lvm/segmented`), `tskvg-spanning` (`/lvm/spanning`) and `tskvg-striped` (`/lvm/striped`). libtsk reads the linear volumes on one physical volume since #67 (`xfs`, `control`, `segmented`) and, through a pool of both members, the linear volume on both since #69 (`spanning`); the checks of the volume it can't read yet (`striped`) are Known failures that name the step that removes them (#6).
 
 **Where it runs.** Only the host can reach the Validation VM, so the work is split:
 
@@ -117,7 +117,7 @@ Everything else is the Strict check sequence above, with two differences: the fi
 
 Each [LVM volume](#the-lvm-volumes)'s Strict check also checks `TskAuto` (#68), in the same frozen window and against the same Ground truth: the harness walks the whole LVM disk with `TskAuto` (`tsk-harness --auto --pool-volume N`, see [The harness](#the-harness)) and writes the file system that `TskAuto` found in the volume's pool volume. The Guest side reads `/dev/sdb` (step `run` in `strict-guest/<volume>/auto/`, after the Guest-side run), the Host side the LVM disk's `.vmdk` in a one-off container (`host-run.sh --auto`, in `strict-host/<volume>/auto/`, after the Host-side run). Nothing names the partitions or the pool: `TskAuto` finds the GPT, then each physical volume in its partition, as a whole-disk image of a RHEL-family install would be walked. They are reported as `TskAuto walk, Guest side: <mount> (<volume>), whole /dev/sdb` and `TskAuto walk, Host side: ...`, with the check names `auto-guest` and `auto-host` in the [Known failure list](#known-failure-list); the log has `TskAuto`'s errors for the volumes it can't walk.
 
-Until #69 `TskAuto` opens each physical volume as a pool of its own, so it walks `xfs`, `control` and `segmented` from `sdb1`, and `spanning` and `striped` from neither (`!error auto-volume`, Known failures naming #69 and #70). The volumes' Known failures are those of their Strict checks.
+Since #69 `TskAuto` opens the volume group once, as one pool of `sdb1` and `sdb2`, and walks `xfs`, `control`, `segmented` and `spanning`; a file system it walked twice would fail the check (`!error auto-volume`, "2 file systems"). `striped` is a volume it cannot open before #70 (`!error auto-volume`, a Known failure naming #70). The volumes' Known failures are those of their Strict checks.
 
 ### Gate 3: pool volume list
 
@@ -525,7 +525,7 @@ If the image, volume system, partition, file system or root directory can't be o
 | `img-open` | The image couldn't be opened |
 | `vs-open` | `--partition` was given, but no volume system was found |
 | `partition` | The volume system has fewer than N allocated partitions |
-| `pool-open` | `--pool-volume` was given, but no pool opened there: for example, an LVM volume group opened from two physical volumes before #69 |
+| `pool-open` | `--pool-volume` was given, but no pool opened there: for example, members that are not physical volumes of one LVM volume group |
 | `pool-volume` | The pool gave no image for volume `N` (`get_img_info` failed): there is no such volume, or libtsk can't read it (an LVM volume it flags as not openable) |
 | `fs-open` | No file system was recognised: for example, an XFS partition before XFS support |
 | `auto-volume` | `--auto`: `TskAuto` walked no file system in pool volume `N` (none there, or the volume can't be opened, as `TskAuto`'s errors in the detail say), or more than one |

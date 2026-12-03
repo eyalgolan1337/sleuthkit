@@ -25,6 +25,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -132,7 +133,24 @@ class PoolWalker : public TskAuto {
             return TSK_OK;
         }
         paths[current].insert("/" + std::string(path) + name->name);
+        pool_paths[{pool_offsets.back(), current}].insert(
+            "/" + std::string(path) + name->name);
         return TSK_OK;
+    }
+
+    // filterVol answers SKIP for the volume that starts at this sector.
+    void skip_partition_at(uint64_t sector)
+    {
+        m_skip_sector = sector;
+        m_skip_partition = true;
+    }
+
+    TSK_FILTER_ENUM
+    filterVol(const TSK_VS_PART_INFO *part) override
+    {
+        return m_skip_partition && part->start == m_skip_sector
+            ? TSK_FILTER_SKIP
+            : TSK_FILTER_CONT;
     }
 
     TSK_FILTER_ENUM
@@ -140,6 +158,7 @@ class PoolWalker : public TskAuto {
     {
         ++pools;
         pool_type = pool->ctype;
+        pool_offsets.push_back(pool->img_offset);
         return m_pool_answer;
     }
 
@@ -155,6 +174,7 @@ class PoolWalker : public TskAuto {
     filterFs(TSK_FS_INFO *) override
     {
         file_systems.push_back(current);
+        pool_file_systems.emplace_back(pool_offsets.back(), current);
         return TSK_FILTER_CONT;
     }
 
@@ -165,9 +185,18 @@ class PoolWalker : public TskAuto {
     std::vector<int> volumes;
     std::vector<int> file_systems;
     std::map<int, Paths> paths;
+    // The same, told apart by pool: the img_offset of each pool passed to
+    // filterPool, and (that offset, volume index) of each file system and
+    // of its paths.
+    using PoolVolume = std::pair<uint64_t, int>;
+    std::vector<uint64_t> pool_offsets;
+    std::vector<PoolVolume> pool_file_systems;
+    std::map<PoolVolume, Paths> pool_paths;
 
   private:
     TSK_FILTER_ENUM m_pool_answer;
+    bool m_skip_partition = false;
+    uint64_t m_skip_sector = 0;
     int m_vol_index = -1;
     TSK_FILTER_ENUM m_vol_answer = TSK_FILTER_CONT;
     bool m_stop_at_file = false;
@@ -228,6 +257,30 @@ run_auto_harness(const std::string &image, uint64_t pool_volume,
 
 } // namespace
 
+// The walk of the two volume groups of LvmDisk (changed_image.h), whose
+// pools are at the given offsets: every volume's file system once, in each
+// pool's volume order, with the paths of its Manifest.
+void
+check_disk_volumes(PoolWalker &walker, uint64_t spanning, uint64_t nomda)
+{
+    using PoolVolume = PoolWalker::PoolVolume;
+    const std::vector<std::pair<PoolVolume, const char *>> expected = {
+        {{spanning, 0}, "lvm/spanning-onpv0.manifest"},
+        {{spanning, 1}, "lvm/spanning-span.manifest"},
+        {{spanning, 2}, "lvm/spanning-onpv1.manifest"},
+        {{nomda, 0}, "lvm/nomda-onpv0.manifest"},
+        {{nomda, 1}, "lvm/nomda-onpv1.manifest"},
+    };
+    std::vector<PoolVolume> volumes;
+    for (const auto &e : expected) {
+        volumes.push_back(e.first);
+        CPPUNIT_ASSERT_MESSAGE(
+            e.second, walker.pool_paths[e.first] == manifest_paths(e.second));
+    }
+    CPPUNIT_ASSERT(walker.pool_file_systems == volumes);
+    CPPUNIT_ASSERT_EQUAL(expected.size(), walker.pool_paths.size());
+}
+
 class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST_SUITE(AutoPoolTest);
     CPPUNIT_TEST(whole_disk_walks_every_volume);
@@ -246,6 +299,11 @@ class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(apfs_container_walked_as_before);
     CPPUNIT_TEST(harness_auto_walk_matches_each_manifest);
     CPPUNIT_TEST(harness_auto_walk_of_a_volume_it_cannot_open);
+    CPPUNIT_TEST(volume_groups_of_one_disk_are_each_walked_once);
+    CPPUNIT_TEST(volume_group_whose_first_partition_is_skipped);
+    CPPUNIT_TEST(volume_groups_are_walked_again_by_a_second_walk);
+    CPPUNIT_TEST(skipped_volume_group_is_offered_from_each_member);
+    CPPUNIT_TEST(find_files_in_pool_opens_one_member);
     CPPUNIT_TEST(skipped_pool);
     CPPUNIT_TEST(stop_at_the_pool);
     CPPUNIT_TEST_SUITE_END();
@@ -604,6 +662,105 @@ class AutoPoolTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT_EQUAL(std::string("auto-volume"), walk.error_code);
         CPPUNIT_ASSERT_MESSAGE(walk.error_detail,
             walk.error_detail.find("Block: 2") != std::string::npos);
+    }
+
+    // Two volume groups in four partitions of one disk (LvmDisk): each
+    // group is one pool, at its first partition that holds metadata, with
+    // both its physical volumes as members, so every volume is walked, the
+    // one spanning both too, and each once. The partition of the member
+    // without a metadata area is no error.
+    void volume_groups_of_one_disk_are_each_walked_once()
+    {
+        const pooltest::LvmDisk disk;
+        PoolWalker walker;
+        const ImgPtr img = open_path(disk.path());
+        attach(walker, img, "disk");
+
+        const uint8_t rc = walker.findFilesInImg();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<uint8_t>(0), rc);
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+        const uint64_t spanning = pooltest::LvmDisk::offset(0);
+        const uint64_t nomda = pooltest::LvmDisk::offset(3);
+        CPPUNIT_ASSERT(
+            walker.pool_offsets == std::vector<uint64_t>({spanning, nomda}));
+        check_disk_volumes(walker, spanning, nomda);
+    }
+
+    // The subclass skips the first partition (filterVol): its volume group
+    // is walked from its other member's partition instead, whole.
+    void volume_group_whose_first_partition_is_skipped()
+    {
+        const pooltest::LvmDisk disk;
+        PoolWalker walker;
+        walker.skip_partition_at(pooltest::LvmDisk::offset(0) / 512);
+        const ImgPtr img = open_path(disk.path());
+        attach(walker, img, "disk");
+
+        const uint8_t rc = walker.findFilesInImg();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<uint8_t>(0), rc);
+        const uint64_t spanning = pooltest::LvmDisk::offset(2);
+        const uint64_t nomda = pooltest::LvmDisk::offset(3);
+        CPPUNIT_ASSERT(
+            walker.pool_offsets == std::vector<uint64_t>({spanning, nomda}));
+        check_disk_volumes(walker, spanning, nomda);
+    }
+
+    // A second walk of the same open image walks every volume group again,
+    // each once.
+    void volume_groups_are_walked_again_by_a_second_walk()
+    {
+        const pooltest::LvmDisk disk;
+        PoolWalker walker;
+        const ImgPtr img = open_path(disk.path());
+        attach(walker, img, "disk");
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(0), walker.findFilesInImg());
+        const uint64_t spanning = pooltest::LvmDisk::offset(0);
+        const uint64_t nomda = pooltest::LvmDisk::offset(3);
+        CPPUNIT_ASSERT(walker.pool_offsets ==
+            std::vector<uint64_t>({spanning, nomda, spanning, nomda}));
+        CPPUNIT_ASSERT_EQUAL(size_t(10), walker.pool_file_systems.size());
+    }
+
+    // A subclass that skips every pool (filterPool) is asked about a volume
+    // group from each of its partitions that hold metadata: nothing records
+    // a group that was not walked.
+    void skipped_volume_group_is_offered_from_each_member()
+    {
+        const pooltest::LvmDisk disk;
+        PoolWalker walker(TSK_FILTER_SKIP);
+        const ImgPtr img = open_path(disk.path());
+        attach(walker, img, "disk");
+
+        const uint8_t rc = walker.findFilesInImg();
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            errors_text(walker), static_cast<uint8_t>(0), rc);
+        CPPUNIT_ASSERT(walker.pool_offsets ==
+            std::vector<uint64_t>({pooltest::LvmDisk::offset(0),
+                pooltest::LvmDisk::offset(2), pooltest::LvmDisk::offset(3)}));
+        CPPUNIT_ASSERT(walker.volumes.empty());
+        CPPUNIT_ASSERT(walker.file_systems.empty());
+    }
+
+    // findFilesInPool at one partition, called directly, has no volume
+    // system to look for the other members in: the pool of that physical
+    // volume alone, as before #69.
+    void find_files_in_pool_opens_one_member()
+    {
+        const pooltest::LvmDisk disk;
+        PoolWalker walker;
+        const ImgPtr img = open_path(disk.path());
+        attach(walker, img, "disk");
+
+        const TSK_OFF_T start =
+            static_cast<TSK_OFF_T>(pooltest::LvmDisk::offset(0));
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(TSK_OK),
+            walker.findFilesInPool(start, TSK_POOL_TYPE_LVM));
+        // spanning-pv1 alone: onpv1 only.
+        CPPUNIT_ASSERT(walker.file_systems == std::vector<int>({2}));
+        CPPUNIT_ASSERT_EQUAL(size_t(2), walker.getErrorList().size());
     }
 
     void skipped_pool()

@@ -142,17 +142,68 @@ auto-host          tskvg-control     /corpus/dirs/btree/M%01                    
 auto-host          tskvg-control     /corpus/dirs/btree/V%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-host          tskvg-control     /corpus/dirs/btree/i%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 
-# A volume group opened from several members is no pool before #69
-# (pool-open: spanning; striped segments read from #70).
+# The volume spanning both physical volumes (ext4, the Test corpus), read
+# through a pool of both members since #69, shows the same ext4 defects as
+# the Control volume, in the Strict check and in the TskAuto walk.
+# check            partition         subject                                      diff    comment
+strict-guest       tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-guest       tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-guest       tskvg-spanning    /corpus/times/before-1970/1960               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-guest       tskvg-spanning    /corpus/times/before-1970/epoch-minus-1ns    mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-guest       tskvg-spanning    /corpus/times/after-2038/2262                mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+strict-guest       tskvg-spanning    /corpus/times/after-2038/ext4-max            mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+strict-guest       tskvg-spanning    /corpus/times/after-2038/xfs-bigtime-max     mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+strict-guest       tskvg-spanning    /corpus/links/long-symlink-300               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+strict-guest       tskvg-spanning    /corpus/links/max-symlink-1023               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+strict-guest       tskvg-spanning    /corpus/dirs/btree/)                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-guest       tskvg-spanning    /corpus/dirs/btree/M%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-guest       tskvg-spanning    /corpus/dirs/btree/V%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-guest       tskvg-spanning    /corpus/dirs/btree/i%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host        tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-host        tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-host        tskvg-spanning    /corpus/times/before-1970/1960               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-host        tskvg-spanning    /corpus/times/before-1970/epoch-minus-1ns    mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+strict-host        tskvg-spanning    /corpus/times/after-2038/2262                mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+strict-host        tskvg-spanning    /corpus/times/after-2038/ext4-max            mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+strict-host        tskvg-spanning    /corpus/times/after-2038/xfs-bigtime-max     mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+strict-host        tskvg-spanning    /corpus/links/long-symlink-300               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+strict-host        tskvg-spanning    /corpus/links/max-symlink-1023               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+strict-host        tskvg-spanning    /corpus/dirs/btree/)                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host        tskvg-spanning    /corpus/dirs/btree/M%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host        tskvg-spanning    /corpus/dirs/btree/V%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host        tskvg-spanning    /corpus/dirs/btree/i%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-guest         tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-guest         tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-guest         tskvg-spanning    /corpus/times/before-1970/1960               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-guest         tskvg-spanning    /corpus/times/before-1970/epoch-minus-1ns    mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-guest         tskvg-spanning    /corpus/times/after-2038/2262                mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+auto-guest         tskvg-spanning    /corpus/times/after-2038/ext4-max            mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+auto-guest         tskvg-spanning    /corpus/times/after-2038/xfs-bigtime-max     mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+auto-guest         tskvg-spanning    /corpus/links/long-symlink-300               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+auto-guest         tskvg-spanning    /corpus/links/max-symlink-1023               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+auto-guest         tskvg-spanning    /corpus/dirs/btree/)                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-guest         tskvg-spanning    /corpus/dirs/btree/M%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-guest         tskvg-spanning    /corpus/dirs/btree/V%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-guest         tskvg-spanning    /corpus/dirs/btree/i%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-host          tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-host          tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-host          tskvg-spanning    /corpus/times/before-1970/1960               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-host          tskvg-spanning    /corpus/times/before-1970/epoch-minus-1ns    mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
+auto-host          tskvg-spanning    /corpus/times/after-2038/2262                mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+auto-host          tskvg-spanning    /corpus/times/after-2038/ext4-max            mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+auto-host          tskvg-spanning    /corpus/times/after-2038/xfs-bigtime-max     mtime   ext4 time after 2106: epoch bits of the extra field ignored (#30)
+auto-host          tskvg-spanning    /corpus/links/long-symlink-300               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+auto-host          tskvg-spanning    /corpus/links/max-symlink-1023               target  ext4 slow symlink in an extent-mapped inode has no target (#31)
+auto-host          tskvg-spanning    /corpus/dirs/btree/)                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-host          tskvg-spanning    /corpus/dirs/btree/M%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-host          tskvg-spanning    /corpus/dirs/btree/V%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-host          tskvg-spanning    /corpus/dirs/btree/i%02                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+
+# Striped segments are read from #70: the pool of both members opens, the
+# striped volume gives no pool image (pool-volume), and TskAuto registers it
+# as a volume it cannot open (auto-volume).
 # check            partition         subject  difference      comment
-strict-guest       tskvg-spanning    *        error:pool-open   no LVM pool of several physical volumes yet; volume groups of several physical volumes read from #69
-strict-host        tskvg-spanning    *        error:pool-open   no LVM pool of several physical volumes yet; volume groups of several physical volumes read from #69
-strict-guest       tskvg-striped     *        error:pool-open   no LVM pool of several physical volumes yet (#69); striped volumes read from #70
-strict-host        tskvg-striped     *        error:pool-open   no LVM pool of several physical volumes yet (#69); striped volumes read from #70
-# TskAuto opens each physical volume of the LVM disk as a pool of its own
-# before #69, so spanning and striped are on a missing member from both and
-# no file system is walked in them (auto-volume).
-auto-guest         tskvg-spanning    *        error:auto-volume   TskAuto opens one physical volume per pool yet; volume groups of several physical volumes walked from #69
-auto-host          tskvg-spanning    *        error:auto-volume   TskAuto opens one physical volume per pool yet; volume groups of several physical volumes walked from #69
-auto-guest         tskvg-striped     *        error:auto-volume   TskAuto opens one physical volume per pool yet (#69); striped volumes read from #70
-auto-host          tskvg-striped     *        error:auto-volume   TskAuto opens one physical volume per pool yet (#69); striped volumes read from #70
+strict-guest       tskvg-striped     *        error:pool-volume   striped volumes read from #70
+strict-host        tskvg-striped     *        error:pool-volume   striped volumes read from #70
+auto-guest         tskvg-striped     *        error:auto-volume   striped volumes read from #70
+auto-host          tskvg-striped     *        error:auto-volume   striped volumes read from #70

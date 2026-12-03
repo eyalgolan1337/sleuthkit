@@ -6,7 +6,7 @@
 
 /**
  * \file lvm2_pool.cpp
- * The native LVM2 pool: opening a volume group from a physical volume,
+ * The native LVM2 pool: opening a volume group from its physical volumes,
  * listing its logical volumes and reading them through pool images.
  */
 #include "lvm2_pool_compat.hpp"
@@ -42,20 +42,23 @@ without_dashes(const std::string &id)
 LVM2Pool::LVM2Pool(std::vector<img_t> &&imgs)
     : TSKPool(std::forward<std::vector<img_t>>(imgs))
 {
-    if (_members.size() != 1) {
-        throw std::runtime_error(
-            "Only single physical volume LVM pools are currently supported");
+    if (_members.empty()) {
+        throw std::runtime_error("Unable to open LVM handle");
     }
     std::tie(_img, _offset) = _members[0];
 
-    LVM2Label label;
-    if (_img == nullptr || !lvm2_read_label(_img, _offset, label)) {
-        throw std::runtime_error("Unable to open LVM handle");
-    }
     // The C entry points catch std::runtime_error only.
     bool loaded = false;
     try {
-        loaded = load_volume_group(label);
+        std::vector<LVM2Label> labels(_members.size());
+        for (size_t i = 0; i < _members.size(); ++i) {
+            if (_members[i].first == nullptr ||
+                !lvm2_read_label(
+                    _members[i].first, _members[i].second, labels[i])) {
+                throw std::runtime_error("Unable to open LVM handle");
+            }
+        }
+        loaded = load_volume_group(labels);
     }
     catch (const std::bad_alloc &) {
         loaded = false;
@@ -65,31 +68,55 @@ LVM2Pool::LVM2Pool(std::vector<img_t> &&imgs)
     }
 }
 
-// Reads the volume group from the physical volume's metadata areas (the
-// text with the highest sequence number) and sets the pool's sizes. Returns
-// false if there is no valid metadata or its sizes don't fit.
+// Reads the volume group from the members' metadata areas (the text with
+// the highest sequence number), matches each member to its physical volume
+// in it and sets the pool's sizes. Returns false if there is no valid
+// metadata, the members are not physical volumes of one volume group, each
+// once, or the sizes don't fit.
 bool
-LVM2Pool::load_volume_group(const LVM2Label &label)
+LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
 {
     bool found = false;
-    for (const LVM2Area &area : label.metadata_areas) {
-        std::string text;
-        LVM2VolumeGroup vg;
-        if (lvm2_read_metadata_text(_img, _offset, area, text) &&
-            lvm2_parse_metadata(text, vg) && (!found || vg.seqno > _vg.seqno)) {
-            _vg = std::move(vg);
-            found = true;
+    for (size_t i = 0; i < labels.size(); ++i) {
+        for (const LVM2Area &area : labels[i].metadata_areas) {
+            std::string text;
+            LVM2VolumeGroup vg;
+            if (!lvm2_read_metadata_text(
+                    _members[i].first, _members[i].second, area, text) ||
+                !lvm2_parse_metadata(text, vg)) {
+                continue;
+            }
+            if (found && vg.id != _vg.id) {
+                return false;
+            }
+            if (!found || vg.seqno > _vg.seqno) {
+                _vg = std::move(vg);
+                found = true;
+            }
         }
     }
     if (!found) {
         return false;
     }
 
-    for (const LVM2PhysicalVolume &pv : _vg.pvs) {
-        if (without_dashes(pv.id) == label.pv_uuid) {
-            _member_pv = &pv;
-            break;
+    // A member without a metadata area is known by its identifier only.
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const LVM2PhysicalVolume *pv = nullptr;
+        for (const LVM2PhysicalVolume &candidate : _vg.pvs) {
+            if (without_dashes(candidate.id) == labels[i].pv_uuid) {
+                pv = &candidate;
+                break;
+            }
         }
+        if (pv == nullptr && labels.size() == 1) {
+            // Alone, a physical volume the metadata does not list opens,
+            // with nothing on it to read.
+            continue;
+        }
+        if (pv == nullptr || member(pv->name) != nullptr) {
+            return false;
+        }
+        _present.push_back({pv, _members[i].first, _members[i].second});
     }
 
     // The volume group's size: every extent of every physical volume.
@@ -116,20 +143,28 @@ LVM2Pool::load_volume_group(const LVM2Label &label)
     return true;
 }
 
+const LVM2Pool::PhysicalVolume *
+LVM2Pool::member(const std::string &pv_name) const
+{
+    for (const PhysicalVolume &present : _present) {
+        if (present.pv->name == pv_name) {
+            return &present;
+        }
+    }
+    return nullptr;
+}
+
 bool
 LVM2Pool::openable(const LVM2LogicalVolume &lv) const
 {
-    // The one member is the only physical volume there is to read.
-    if (lv.segments.empty() || _member_pv == nullptr ||
-        _vg.extent_size > UINT64_MAX / LVM2_SECTOR_SIZE ||
-        _member_pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
+    if (lv.segments.empty() ||
+        _vg.extent_size > UINT64_MAX / LVM2_SECTOR_SIZE) {
         return false;
     }
-    // Every byte of the volume and of the physical volume's extents it uses
-    // must have an offset (TSK_OFF_T) in the pool image and in the image.
-    const uint64_t max_bytes = static_cast<uint64_t>(INT64_MAX - _offset);
-    if (lv.extent_count > max_bytes / extent_bytes() ||
-        pe_start_bytes() > max_bytes) {
+    // Every byte of the volume must have an offset (TSK_OFF_T) in the pool
+    // image, and every byte of the extents it uses in its member's image.
+    if (lv.extent_count >
+        static_cast<uint64_t>(INT64_MAX - _offset) / extent_bytes()) {
         return false;
     }
     uint64_t next_extent = 0;
@@ -140,11 +175,18 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
         }
         next_extent += seg.extent_count;
         const LVM2Stripe &stripe = seg.stripes[0];
-        if (stripe.pv_name != _member_pv->name ||
-            stripe.start_extent > _member_pv->pe_count ||
-            seg.extent_count > _member_pv->pe_count - stripe.start_extent ||
+        const PhysicalVolume *const on = member(stripe.pv_name);
+        if (on == nullptr || on->pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
+            return false;
+        }
+        const uint64_t max_bytes =
+            static_cast<uint64_t>(INT64_MAX - on->offset);
+        const uint64_t pe_start_bytes = on->pv->pe_start * LVM2_SECTOR_SIZE;
+        if (pe_start_bytes > max_bytes ||
+            stripe.start_extent > on->pv->pe_count ||
+            seg.extent_count > on->pv->pe_count - stripe.start_extent ||
             stripe.start_extent + seg.extent_count >
-                (max_bytes - pe_start_bytes()) / extent_bytes()) {
+                (max_bytes - pe_start_bytes) / extent_bytes()) {
             return false;
         }
     }
@@ -173,7 +215,6 @@ LVM2Pool::read_volume(
         });
     --seg;
 
-    const uint64_t pe_start_bytes = this->pe_start_bytes();
     size_t done = 0;
     while (done < len) {
         const uint64_t pos = offset + done;
@@ -184,10 +225,12 @@ LVM2Pool::read_volume(
         const uint64_t seg_left = seg->extent_count * extent_bytes - in_seg;
         const size_t chunk =
             static_cast<size_t>(std::min<uint64_t>(len - done, seg_left));
-        const uint64_t pv_pos = pe_start_bytes +
+        // Openable: the segment's physical volume is a member.
+        const PhysicalVolume *const on = member(seg->stripes[0].pv_name);
+        const uint64_t pv_pos = on->pv->pe_start * LVM2_SECTOR_SIZE +
             seg->stripes[0].start_extent * extent_bytes + in_seg;
-        const ssize_t n = tsk_img_read(
-            _img, _offset + static_cast<TSK_OFF_T>(pv_pos), buf + done, chunk);
+        const ssize_t n = tsk_img_read(on->img,
+            on->offset + static_cast<TSK_OFF_T>(pv_pos), buf + done, chunk);
         if (n < 0) {
             return done > 0 ? static_cast<ssize_t>(done) : -1;
         }

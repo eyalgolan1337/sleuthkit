@@ -1,7 +1,8 @@
 /*
  * Changed copies of Fixture images for the pool unit tests: read a Fixture
  * image whole, change it in memory, write it to the test data directory for
- * the length of a test.
+ * the length of a test. And a disk put together from Fixture images: two
+ * volume groups in four partitions (LvmDisk).
  */
 #ifndef TSK_UNIT_TESTS_POOL_CHANGED_IMAGE_H
 #define TSK_UNIT_TESTS_POOL_CHANGED_IMAGE_H
@@ -10,11 +11,14 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+#include <tsk/libtsk.h>
+
 #include <unistd.h>
 
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace pooltest {
 
@@ -54,6 +58,77 @@ class ChangedImage {
 
   private:
     std::string path_;
+};
+
+// A disk with a DOS partition table whose four partitions are the physical
+// volumes of two volume groups, out of order: the fixtures "spanning"
+// (volumes onpv0, span on both members, onpv1) and "nomda" (onpv0, onpv1;
+// pv1 has no metadata area), each Fixture image copied whole into its
+// partition. In the test data directory until the test ends.
+//
+//   partition 0, at 1 MiB:  spanning-pv1
+//   partition 1, at 18 MiB: nomda-pv1 (no metadata area)
+//   partition 2, at 27 MiB: spanning-pv0
+//   partition 3, at 44 MiB: nomda-pv0
+class LvmDisk {
+  public:
+    LvmDisk() : image_("disk.img", content()) {}
+
+    const std::string &path() const
+    {
+        return image_.path();
+    }
+
+    // The byte offset of partition `n` (0 to 3).
+    static uint64_t offset(unsigned n)
+    {
+        static const uint64_t mib[] = {1, 18, 27, 44};
+        return mib[n] << 20;
+    }
+
+    // Partition `n` (0 to 3) in the disk's volume system.
+    static const TSK_VS_PART_INFO *partition(const TSK_VS_INFO *vs, unsigned n)
+    {
+        for (const TSK_VS_PART_INFO *part = vs->part_list; part != nullptr;
+            part = part->next) {
+            if ((part->flags & TSK_VS_PART_FLAG_ALLOC) != 0 &&
+                uint64_t(part->start) * vs->block_size == offset(n)) {
+                return part;
+            }
+        }
+        CPPUNIT_FAIL("partition " + std::to_string(n));
+        return nullptr;
+    }
+
+  private:
+    static std::string content()
+    {
+        static const char *const images[] = {"lvm/spanning-pv1.img",
+            "lvm/nomda-pv1.img", "lvm/spanning-pv0.img", "lvm/nomda-pv0.img"};
+        std::string disk(512, '\0');
+        for (unsigned n = 0; n < 4; ++n) {
+            const std::string pv = read_file(data_path(images[n]));
+            CPPUNIT_ASSERT(pv.size() % 512 == 0);
+            CPPUNIT_ASSERT(disk.size() <= offset(n));
+            disk.resize(offset(n), '\0');
+            disk += pv;
+            // The partition's entry: type 0x8e (Linux LVM), no CHS
+            // addresses, first sector and number of sectors.
+            const size_t entry = 446 + 16 * n;
+            disk[entry + 4] = static_cast<char>(0x8e);
+            const uint32_t first = static_cast<uint32_t>(offset(n) / 512);
+            const uint32_t count = static_cast<uint32_t>(pv.size() / 512);
+            for (unsigned i = 0; i < 4; ++i) {
+                disk[entry + 8 + i] = static_cast<char>(first >> (8 * i));
+                disk[entry + 12 + i] = static_cast<char>(count >> (8 * i));
+            }
+        }
+        disk[510] = static_cast<char>(0x55);
+        disk[511] = static_cast<char>(0xaa);
+        return disk;
+    }
+
+    ChangedImage image_;
 };
 
 } // namespace pooltest
