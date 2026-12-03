@@ -494,10 +494,12 @@ write_manifest(std::ostream &out, const Manifest &m)
 }
 
 bool
-read_manifest(std::istream &in, Manifest &m, std::string &error)
+read_manifest(
+    std::istream &in, Manifest &m, std::string &error, RepeatedPaths repeated)
 {
     Manifest out;
     std::set<std::string> paths;
+    std::set<std::string> recorded;
     std::string line;
     size_t lineno = 0;
     const auto fail = [&](const std::string &msg) {
@@ -540,7 +542,13 @@ read_manifest(std::istream &in, Manifest &m, std::string &error)
             return fail(msg);
         }
         if (!paths.insert(e.path).second) {
-            return fail("duplicate path '" + encode_bytes(e.path) + "'");
+            if (repeated == RepeatedPaths::Reject) {
+                return fail("duplicate path '" + encode_bytes(e.path) + "'");
+            }
+            if (recorded.insert(e.path).second) {
+                out.repeated_paths.push_back(e.path);
+            }
+            continue;
         }
         out.entries.push_back(e);
     }

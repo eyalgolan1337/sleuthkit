@@ -63,15 +63,15 @@ open_input(const std::string &path, const char *what, std::ifstream &in,
 }
 
 bool
-load_manifest(
-    const std::string &path, const char *what, Manifest &m, std::ostream &err)
+load_manifest(const std::string &path, const char *what, Manifest &m,
+    std::ostream &err, RepeatedPaths repeated = RepeatedPaths::Reject)
 {
     std::ifstream in;
     if (!open_input(path, what, in, err)) {
         return false;
     }
     std::string error;
-    if (!read_manifest(in, m, error)) {
+    if (!read_manifest(in, m, error, repeated)) {
         err << "compare-manifests: " << path << ": " << error << '\n';
         return false;
     }
@@ -264,7 +264,8 @@ compare_cli(
     Manifest gt;
     Manifest run;
     if (!load_manifest(opt["--ground-truth"], "Ground truth", gt, err) ||
-        !load_manifest(opt["--run"], "run Manifest", run, err)) {
+        !load_manifest(
+            opt["--run"], "run Manifest", run, err, RepeatedPaths::Record)) {
         return COMPARE_ERROR;
     }
     if (has("--volatile")) {

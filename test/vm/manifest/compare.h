@@ -22,7 +22,8 @@ enum class Mode { Strict, BestEffort };
 // One line of the Known failure list:
 //   <check> <partition> <subject> <difference> [comment]
 // subject is an encoded path, or "*" for every entry (or the whole run).
-// difference is "missing", "extra", a compared field name, or, with subject
+// difference is "missing", "extra", "duplicate" (a path the run lists more
+// than once), a compared field name, or, with subject
 // "*", a summary field (SUMMARY_FIELDS) or "error:<code>" for a run that
 // failed as a whole with that error code.
 struct KnownFailure {

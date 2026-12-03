@@ -508,6 +508,8 @@ class StrictCompareTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(testIdenticalManifestsPass);
     CPPUNIT_TEST(testMissingEntryFails);
     CPPUNIT_TEST(testExtraEntryFails);
+    CPPUNIT_TEST(testRepeatedPathIsRejectedUnlessRecorded);
+    CPPUNIT_TEST(testRepeatedPathInTheRunFails);
     CPPUNIT_TEST(testWrongHashFails);
     CPPUNIT_TEST(testWrongSizeFails);
     CPPUNIT_TEST(testOneNanosecondMtimeDifferenceFails);
@@ -541,6 +543,45 @@ class StrictCompareTest : public CppUnit::TestFixture {
         const CompareResult r = compare_manifests(tree(), run, strict());
         assert_verdict(Verdict::Fail, r);
         assert_only(r, Severity::Failure, "/etc/passwd", "extra");
+    }
+
+    // A run that lists one path twice (libtsk gave two names of the same
+    // bytes in one directory): the reader keeps the first line and records
+    // the path, for a run Manifest only; the comparison reports it as a
+    // difference of its own, next to what the first line shows.
+    void testRepeatedPathIsRejectedUnlessRecorded()
+    {
+        const std::string text = hdr() + entry("/a") +
+            entry("/a", {{"size", "9"}}) + entry("/a", {{"size", "8"}}) +
+            entry("/b");
+        Manifest m;
+        std::string error;
+        std::istringstream strict_in(text);
+        CPPUNIT_ASSERT(!read_manifest(strict_in, m, error));
+        CPPUNIT_ASSERT(error.find("duplicate path '/a'") != std::string::npos);
+
+        std::istringstream in(text);
+        CPPUNIT_ASSERT_MESSAGE(
+            error, read_manifest(in, m, error, RepeatedPaths::Record));
+        CPPUNIT_ASSERT_EQUAL(size_t(2), m.entries.size());
+        CPPUNIT_ASSERT_EQUAL(entry("/a"), format_entry(m.entries[0]) + "\n");
+        // Listed three times, recorded once.
+        CPPUNIT_ASSERT(m.repeated_paths == std::vector<std::string>({"/a"}));
+    }
+
+    void testRepeatedPathInTheRunFails()
+    {
+        const Manifest gt = manifest({entry("/a")});
+        Manifest run = manifest({entry("/a"), entry("/x")});
+        run.repeated_paths = {"/x"};
+        const CompareResult r = compare_manifests(gt, run, strict());
+        assert_verdict(Verdict::Fail, r);
+        CPPUNIT_ASSERT_EQUAL(size_t(2), r.findings.size());
+        CPPUNIT_ASSERT(finding(r, "/x", "extra").severity == Severity::Failure);
+        CPPUNIT_ASSERT(
+            finding(r, "/x", "duplicate").severity == Severity::Failure);
+        CPPUNIT_ASSERT(report(r).find("/x: in the run more than once") !=
+            std::string::npos);
     }
 
     void testWrongHashFails()
@@ -889,6 +930,7 @@ class KnownFailureTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(testAllEntriesSubjectCoversEveryPath);
     CPPUNIT_TEST(testAllEntriesSubjectThatNowPassesFails);
     CPPUNIT_TEST(testKnownFailureTakesPrecedenceInBestEffort);
+    CPPUNIT_TEST(testRepeatedPathAsKnownFailure);
     CPPUNIT_TEST(testUnlistedRunErrorFails);
     CPPUNIT_TEST(testListedFileSystemNotRecognisedIsTolerated);
     CPPUNIT_TEST(testListedRunErrorThatNowPassesFails);
@@ -1028,6 +1070,29 @@ class KnownFailureTest : public CppUnit::TestFixture {
         const CompareResult r = compare_manifests(gt, run, o);
         assert_verdict(Verdict::Pass, r);
         assert_only(r, Severity::Known, "/tmp/f", "size");
+    }
+
+    void testRepeatedPathAsKnownFailure()
+    {
+        const Manifest gt = manifest({entry("/a")});
+        Manifest run = manifest({entry("/a"), entry("/x")});
+        run.repeated_paths = {"/x"};
+        const CompareResult r = compare_manifests(gt, run,
+            with_known(strict(),
+                "strict-guest sda6 /x extra\n"
+                "strict-guest sda6 /x duplicate\n"));
+        assert_verdict(Verdict::Pass, r);
+        CPPUNIT_ASSERT(
+            finding(r, "/x", "duplicate").severity == Severity::Known);
+        // Not tolerated by a Best-effort check's Volatile paths.
+        Manifest volatile_run = manifest({entry("/a"), entry("/tmp/x")});
+        volatile_run.repeated_paths = {"/tmp/x"};
+        const CompareResult b =
+            compare_manifests(gt, volatile_run, best_effort({"/tmp"}));
+        CPPUNIT_ASSERT(
+            finding(b, "/tmp/x", "extra").severity == Severity::Warning);
+        CPPUNIT_ASSERT(
+            finding(b, "/tmp/x", "duplicate").severity == Severity::Failure);
     }
 
     void testUnlistedRunErrorFails()
@@ -1180,6 +1245,7 @@ class CompareCliTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(testFailureExitsOneAndWritesItems);
     CPPUNIT_TEST(testWarningsExitZeroAndWriteWarnItems);
     CPPUNIT_TEST(testKnownFailuresFromFile);
+    CPPUNIT_TEST(testRepeatedPathFromFiles);
     CPPUNIT_TEST(testItemsAreCapped);
     CPPUNIT_TEST(testBadUsageExitsTwo);
     CPPUNIT_TEST(testBadInputExitsTwo);
@@ -1262,6 +1328,26 @@ class CompareCliTest : public CppUnit::TestFixture {
             r.out.find("KNOWN /f: crtime differs") != std::string::npos);
         CPPUNIT_ASSERT(r.out.find("FAIL  Known failure no longer occurs") !=
             std::string::npos);
+    }
+
+    // The command reads the run Manifest with repeated paths recorded, and
+    // Ground truth without.
+    void testRepeatedPathFromFiles()
+    {
+        TempDir t;
+        const std::string once = hdr() + entry("/f");
+        const std::string gt = t.write("gt", once);
+        const std::string run = t.write("run", once + entry("/f"));
+        const CliRun r = cli({"--ground-truth", gt, "--run", run, "--mode",
+            "strict", "--check", "strict-guest", "--partition", "sda6"});
+        CPPUNIT_ASSERT_EQUAL(int(COMPARE_FAIL), r.status);
+        CPPUNIT_ASSERT(r.out.find("FAIL  /f: in the run more than once") !=
+            std::string::npos);
+        const CliRun bad = cli({"--ground-truth", run, "--run", gt, "--mode",
+            "strict", "--check", "strict-guest", "--partition", "sda6"});
+        CPPUNIT_ASSERT_EQUAL(int(COMPARE_ERROR), bad.status);
+        CPPUNIT_ASSERT(
+            bad.err.find("duplicate path '/f'") != std::string::npos);
     }
 
     void testItemsAreCapped()

@@ -167,6 +167,7 @@ strict-guest       tskvg-spanning    /corpus/dirs/btree/%DE%0A                  
 strict-guest       tskvg-spanning    /corpus/dirs/btree/%F2                       extra   phantom name from an htree dx_node block parsed as dirents (#32)
 strict-guest       tskvg-spanning    /corpus/dirs/btree/p%06                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 strict-guest       tskvg-spanning    /corpus/dirs/btree/v%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-guest       tskvg-spanning    /corpus/dirs/btree/v%01                      duplicate two phantom names of the same bytes (#32)
 strict-guest       tskvg-spanning    /corpus/dirs/btree/y                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 strict-host        tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
 strict-host        tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
@@ -189,6 +190,7 @@ strict-host        tskvg-spanning    /corpus/dirs/btree/%DE%0A                  
 strict-host        tskvg-spanning    /corpus/dirs/btree/%F2                       extra   phantom name from an htree dx_node block parsed as dirents (#32)
 strict-host        tskvg-spanning    /corpus/dirs/btree/p%06                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 strict-host        tskvg-spanning    /corpus/dirs/btree/v%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+strict-host        tskvg-spanning    /corpus/dirs/btree/v%01                      duplicate two phantom names of the same bytes (#32)
 strict-host        tskvg-spanning    /corpus/dirs/btree/y                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-guest         tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
 auto-guest         tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
@@ -211,6 +213,7 @@ auto-guest         tskvg-spanning    /corpus/dirs/btree/%DE%0A                  
 auto-guest         tskvg-spanning    /corpus/dirs/btree/%F2                       extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-guest         tskvg-spanning    /corpus/dirs/btree/p%06                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-guest         tskvg-spanning    /corpus/dirs/btree/v%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-guest         tskvg-spanning    /corpus/dirs/btree/v%01                      duplicate two phantom names of the same bytes (#32)
 auto-guest         tskvg-spanning    /corpus/dirs/btree/y                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-host          tskvg-spanning    /corpus/times/before-1970/int32-min          mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
 auto-host          tskvg-spanning    /corpus/times/before-1970/1910               mtime   ext4 time before 1970 read as unsigned 32-bit seconds (#30)
@@ -233,6 +236,7 @@ auto-host          tskvg-spanning    /corpus/dirs/btree/%DE%0A                  
 auto-host          tskvg-spanning    /corpus/dirs/btree/%F2                       extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/p%06                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/v%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
+auto-host          tskvg-spanning    /corpus/dirs/btree/v%01                      duplicate two phantom names of the same bytes (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/y                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
 
 # Striped segments are read from #70: the pool of both members opens, the
