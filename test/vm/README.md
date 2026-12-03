@@ -347,7 +347,7 @@ A Manifest is a text file. Its first line is exactly `#tsk-manifest v1`. After t
 | 13 | crtime | timestamp, or `-` if the file system or the reader doesn't provide one |
 | 14 | atime | timestamp, or `-`. Recorded but never compared. |
 
-Numbers are canonical: decimal digits with no sign, no leading zeros and no spaces. Each value has exactly one spelling, so two fields are equal exactly when their text is. The order of entries doesn't matter. The reader rejects anything else with the line number: a missing header, a wrong number of fields, a malformed value or a duplicate path (the comparison step alone reads a run's Manifest with repeated paths recorded instead; see `duplicate` under [The comparison step](#manifests-and-the-comparison-step)).
+Numbers are canonical: decimal digits with no sign, no leading zeros and no spaces. Each value has exactly one spelling, so two fields are equal exactly when their text is. The order of entries doesn't matter. The reader rejects anything else with the line number: a missing header, a wrong number of fields, a malformed value or a duplicate path (the comparison step alone reads a run's Manifest with repeated paths recorded instead; see `duplicate` under [The comparison step](#the-comparison-step)).
 
 Example (a regular file whose name contains a space, then a symlink created at 1969-12-31T23:59:58.5Z):
 
