@@ -77,29 +77,38 @@ bool
 LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
 {
     bool found = false;
+    std::string group; // the volume group the members' metadata names
+    std::vector<bool> has_metadata(labels.size(), false);
     for (size_t i = 0; i < labels.size(); ++i) {
+        // Of one member's metadata areas, the newest text counts.
+        LVM2VolumeGroup newest;
         for (const LVM2Area &area : labels[i].metadata_areas) {
             std::string text;
             LVM2VolumeGroup vg;
-            if (!lvm2_read_metadata_text(
-                    _members[i].first, _members[i].second, area, text) ||
-                !lvm2_parse_metadata(text, vg)) {
-                continue;
-            }
-            if (found && vg.id != _vg.id) {
-                return false;
-            }
-            if (!found || vg.seqno > _vg.seqno) {
-                _vg = std::move(vg);
-                found = true;
+            if (lvm2_read_metadata_text(
+                    _members[i].first, _members[i].second, area, text) &&
+                lvm2_parse_metadata(text, vg) &&
+                (!has_metadata[i] || vg.seqno > newest.seqno)) {
+                newest = std::move(vg);
+                has_metadata[i] = true;
             }
         }
+        if (!has_metadata[i]) {
+            continue;
+        }
+        if (found && newest.id != group) {
+            return false;
+        }
+        group = newest.id;
+        if (!found || newest.seqno > _vg.seqno) {
+            _vg = std::move(newest);
+        }
+        found = true;
     }
     if (!found) {
         return false;
     }
 
-    // A member without a metadata area is known by its identifier only.
     for (size_t i = 0; i < labels.size(); ++i) {
         const LVM2PhysicalVolume *pv = nullptr;
         for (const LVM2PhysicalVolume &candidate : _vg.pvs) {
@@ -108,12 +117,16 @@ LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
                 break;
             }
         }
-        if (pv == nullptr && labels.size() == 1) {
-            // Alone, a physical volume the metadata does not list opens,
-            // with nothing on it to read.
-            continue;
+        if (pv == nullptr) {
+            // A member that has metadata of this volume group, which the
+            // newest no longer lists, holds none of its volumes. One
+            // without metadata is known by its identifier only.
+            if (has_metadata[i]) {
+                continue;
+            }
+            return false;
         }
-        if (pv == nullptr || member(pv->name) != nullptr) {
+        if (find_member(pv->name) != nullptr) {
             return false;
         }
         _present.push_back({pv, _members[i].first, _members[i].second});
@@ -143,12 +156,12 @@ LVM2Pool::load_volume_group(const std::vector<LVM2Label> &labels)
     return true;
 }
 
-const LVM2Pool::PhysicalVolume *
-LVM2Pool::member(const std::string &pv_name) const
+const LVM2Pool::Member *
+LVM2Pool::find_member(const std::string &pv_name) const
 {
-    for (const PhysicalVolume &present : _present) {
-        if (present.pv->name == pv_name) {
-            return &present;
+    for (const Member &member : _present) {
+        if (member.pv->name == pv_name) {
+            return &member;
         }
     }
     return nullptr;
@@ -175,18 +188,18 @@ LVM2Pool::openable(const LVM2LogicalVolume &lv) const
         }
         next_extent += seg.extent_count;
         const LVM2Stripe &stripe = seg.stripes[0];
-        const PhysicalVolume *const on = member(stripe.pv_name);
-        if (on == nullptr || on->pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
+        const Member *const member = find_member(stripe.pv_name);
+        if (member == nullptr ||
+            member->pv->pe_start > UINT64_MAX / LVM2_SECTOR_SIZE) {
             return false;
         }
         const uint64_t max_bytes =
-            static_cast<uint64_t>(INT64_MAX - on->offset);
-        const uint64_t pe_start_bytes = on->pv->pe_start * LVM2_SECTOR_SIZE;
-        if (pe_start_bytes > max_bytes ||
-            stripe.start_extent > on->pv->pe_count ||
-            seg.extent_count > on->pv->pe_count - stripe.start_extent ||
+            static_cast<uint64_t>(INT64_MAX - member->offset);
+        if (member->pe_start_bytes() > max_bytes ||
+            stripe.start_extent > member->pv->pe_count ||
+            seg.extent_count > member->pv->pe_count - stripe.start_extent ||
             stripe.start_extent + seg.extent_count >
-                (max_bytes - pe_start_bytes) / extent_bytes()) {
+                (max_bytes - member->pe_start_bytes()) / extent_bytes()) {
             return false;
         }
     }
@@ -215,22 +228,23 @@ LVM2Pool::read_volume(
         });
     --seg;
 
+    // Openable: each segment's physical volume is a member.
+    const Member *member = find_member(seg->stripes[0].pv_name);
     size_t done = 0;
     while (done < len) {
         const uint64_t pos = offset + done;
         while (pos >= (seg->start_extent + seg->extent_count) * extent_bytes) {
             ++seg;
+            member = find_member(seg->stripes[0].pv_name);
         }
         const uint64_t in_seg = pos - seg->start_extent * extent_bytes;
         const uint64_t seg_left = seg->extent_count * extent_bytes - in_seg;
         const size_t chunk =
             static_cast<size_t>(std::min<uint64_t>(len - done, seg_left));
-        // Openable: the segment's physical volume is a member.
-        const PhysicalVolume *const on = member(seg->stripes[0].pv_name);
-        const uint64_t pv_pos = on->pv->pe_start * LVM2_SECTOR_SIZE +
+        const uint64_t pv_pos = member->pe_start_bytes() +
             seg->stripes[0].start_extent * extent_bytes + in_seg;
-        const ssize_t n = tsk_img_read(on->img,
-            on->offset + static_cast<TSK_OFF_T>(pv_pos), buf + done, chunk);
+        const ssize_t n = tsk_img_read(member->img,
+            member->offset + static_cast<TSK_OFF_T>(pv_pos), buf + done, chunk);
         if (n < 0) {
             return done > 0 ? static_cast<ssize_t>(done) : -1;
         }

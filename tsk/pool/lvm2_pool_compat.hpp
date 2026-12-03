@@ -52,17 +52,23 @@ class LVM2Pool : public TSKPool {
         size_t len) const;
 
   protected:
-    /// A physical volume of the metadata and the member that is it.
-    struct PhysicalVolume {
+    /// A member of the pool: a physical volume of the metadata and where
+    /// it is.
+    struct Member {
         const LVM2PhysicalVolume *pv;
         TSK_IMG_INFO *img;
         TSK_OFF_T offset; ///< Start of the physical volume within the image
+        /// Where its first extent starts on it, in bytes.
+        uint64_t pe_start_bytes() const noexcept
+        {
+            return pv->pe_start * LVM2_SECTOR_SIZE;
+        }
     };
 
     bool load_volume_group(const std::vector<LVM2Label> &labels);
     /// The member that is the physical volume of this section name in the
-    /// metadata, or NULL if it is not a member.
-    const PhysicalVolume *member(const std::string &pv_name) const;
+    /// metadata, or NULL if that one was not given.
+    const Member *find_member(const std::string &pv_name) const;
 
     /// Size of an extent, and of an openable volume, in bytes.
     uint64_t extent_bytes() const noexcept
@@ -78,8 +84,8 @@ class LVM2Pool : public TSKPool {
     TSK_IMG_INFO *_img;
     TSK_OFF_T _offset;
     LVM2VolumeGroup _vg;
-    /// The physical volumes of the metadata that are members.
-    std::vector<PhysicalVolume> _present;
+    /// The members that the metadata lists as physical volumes.
+    std::vector<Member> _present;
 };
 
 class LVM2PoolCompat : public TSKPoolCompat<LVM2Pool> {

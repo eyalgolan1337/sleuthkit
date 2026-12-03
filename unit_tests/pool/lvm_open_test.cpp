@@ -493,6 +493,7 @@ class LvmOpenTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(apfs_is_still_detected);
     CPPUNIT_TEST(members_open_together_in_any_order);
     CPPUNIT_TEST(highest_sequence_number_wins);
+    CPPUNIT_TEST(member_the_newest_metadata_no_longer_lists);
     CPPUNIT_TEST(duplicated_member_is_no_pool);
     CPPUNIT_TEST(members_of_different_volume_groups_are_no_pool);
     CPPUNIT_TEST(member_that_is_no_physical_volume);
@@ -1129,6 +1130,50 @@ class LvmOpenTest : public CppUnit::TestFixture {
         }
     }
 
+    // A member whose own metadata is older and of the same volume group,
+    // but which the newest metadata no longer lists (its physical volume
+    // was taken out of the group while it was away): the pool opens from
+    // the newest metadata, and the volumes it had are on a physical volume
+    // that is not there. A copy of spanning-pv0 with seqno 2, in which pv1
+    // has another identifier.
+    void member_the_newest_metadata_no_longer_lists()
+    {
+        const FixtureRecord rec = record("spanning");
+        std::string image =
+            read_file(pooltest::data_path("lvm/" + rec.pvs[0].image));
+        std::string text = metadata_text(image);
+        text = replaced(text, "\nseqno = 1\n", "\nseqno = 2\n");
+        std::string other = rec.pvs[1].uuid;
+        other[0] = other[0] == 'x' ? 'y' : 'x';
+        text = replaced(text, rec.pvs[1].uuid, other);
+        set_metadata_text(image, text);
+        const ChangedImage changed("newer.img", image);
+        const ImgPtr newer_img = open_path(changed.path());
+        const ImgPtr older_img = open_image(rec.pvs[1].image);
+        const TSK_OFF_T offsets[] = {0, 0};
+        for (const bool newer_first : {false, true}) {
+            TSK_IMG_INFO *const imgs[] = {
+                newer_first ? newer_img.get() : older_img.get(),
+                newer_first ? older_img.get() : newer_img.get()};
+            tsk_error_reset();
+            const PoolPtr pool(
+                tsk_pool_open_img(2, imgs, offsets, TSK_POOL_TYPE_LVM));
+            CPPUNIT_ASSERT(pool != nullptr);
+            CPPUNIT_ASSERT_EQUAL(3, pool->num_vols);
+            // onpv0 is readable; span and onpv1 need the one not there.
+            const TSK_POOL_VOLUME_INFO *vol = pool->vol_list;
+            CPPUNIT_ASSERT_EQUAL(0, static_cast<int>(vol->flags));
+            CPPUNIT_ASSERT_EQUAL(rec.lvs[0].sha256,
+                sha256_of(ImgPtr(pool->get_img_info(pool.get(), 1)).get(),
+                    pool->img_offset, rec.lvs[0].size));
+            for (vol = vol->next; vol != nullptr; vol = vol->next) {
+                CPPUNIT_ASSERT_EQUAL(
+                    static_cast<int>(TSK_POOL_VOLUME_FLAG_NOT_OPENABLE),
+                    static_cast<int>(vol->flags));
+            }
+        }
+    }
+
     // The same physical volume given twice is no pool.
     void duplicated_member_is_no_pool()
     {
@@ -1205,6 +1250,7 @@ class LvmOpenTest : public CppUnit::TestFixture {
             const FixtureRecord rec = record(group.fixture);
             for (const bool reversed : {false, true}) {
                 std::vector<const TSK_VS_PART_INFO *> parts;
+                parts.reserve(group.partitions.size());
                 for (const unsigned n : group.partitions) {
                     parts.push_back(disk.partition(vs.get(), n));
                 }

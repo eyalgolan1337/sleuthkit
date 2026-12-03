@@ -288,6 +288,24 @@ lvmOpenMembers(
 }
 
 /** \internal
+ * LVM (the fork's, #69): tells if the two byte offsets of the image hold
+ * physical volumes that open together as one LVM pool.
+ */
+static bool
+lvmOpenTogether(TSK_IMG_INFO *a_img_info, TSK_OFF_T a_first, TSK_OFF_T a_second)
+{
+    std::vector<TSK_OFF_T> offsets;
+    offsets.push_back(a_first);
+    offsets.push_back(a_second);
+    const TSK_POOL_INFO *both = lvmOpenMembers(a_img_info, offsets);
+    if (both == NULL) {
+        return false;
+    }
+    tsk_pool_close(both);
+    return true;
+}
+
+/** \internal
  * LVM (the fork's, #69): tells if the physical volume at a_start belongs to a
  * volume group that was already walked from another of its physical volumes
  * (an LVM pool in a_poolInfos, which starts at the member it was found at).
@@ -298,16 +316,10 @@ lvmGroupWalked(TSK_IMG_INFO *a_img_info,
 {
     for (size_t i = 0; i < a_poolInfos.size(); i++) {
         const TSK_POOL_INFO *walked = a_poolInfos[i];
-        if ((walked->ctype != TSK_POOL_TYPE_LVM) ||
-            ((TSK_OFF_T)walked->img_offset == a_start)) {
-            continue;
-        }
-        std::vector<TSK_OFF_T> offsets;
-        offsets.push_back((TSK_OFF_T)walked->img_offset);
-        offsets.push_back(a_start);
-        const TSK_POOL_INFO *both = lvmOpenMembers(a_img_info, offsets);
-        if (both != NULL) {
-            tsk_pool_close(both);
+        if ((walked->ctype == TSK_POOL_TYPE_LVM) &&
+            ((TSK_OFF_T)walked->img_offset != a_start) &&
+            lvmOpenTogether(
+                a_img_info, (TSK_OFF_T)walked->img_offset, a_start)) {
             return true;
         }
     }
@@ -326,15 +338,8 @@ lvmMemberOfGroup(TSK_IMG_INFO *a_img_info, const TSK_VS_INFO *a_vs_info,
     for (const TSK_VS_PART_INFO *part = a_vs_info->part_list; part != NULL;
         part = part->next) {
         const TSK_OFF_T part_start = part->start * a_vs_info->block_size;
-        if (((part->flags & a_flags) == 0) || (part_start == a_start)) {
-            continue;
-        }
-        std::vector<TSK_OFF_T> offsets;
-        offsets.push_back(a_start);
-        offsets.push_back(part_start);
-        const TSK_POOL_INFO *both = lvmOpenMembers(a_img_info, offsets);
-        if (both != NULL) {
-            tsk_pool_close(both);
+        if (((part->flags & a_flags) != 0) && (part_start != a_start) &&
+            lvmOpenTogether(a_img_info, a_start, part_start)) {
             return true;
         }
     }
