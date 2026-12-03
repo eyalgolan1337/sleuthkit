@@ -61,6 +61,10 @@ const uint32_t RAW_LOCN_IGNORED = 0x00000001;
 const uint64_t MAX_METADATA_TEXT = 64 * 1024 * 1024;
 // Sections nest four deep: volume group, logical_volumes, volume, segment.
 const unsigned MAX_SECTION_DEPTH = 16;
+// More sections, assignments and values than a volume group has (a
+// logical volume of one linear segment takes 26, so this is about 40000
+// of them): what bounds the memory a text of many short ones takes.
+const size_t MAX_ELEMENTS = 1024 * 1024;
 
 uint32_t
 get_le32(const char *p)
@@ -153,7 +157,7 @@ class Parser {
                 return true;
             }
             Node node;
-            if (!parse_name(node.name)) {
+            if (!count_element() || !parse_name(node.name)) {
                 return false;
             }
             skip_space();
@@ -182,6 +186,13 @@ class Parser {
     }
 
   private:
+    // Counts one more section, assignment or value; false if that is more
+    // than are kept.
+    bool count_element()
+    {
+        return ++elements_ <= MAX_ELEMENTS;
+    }
+
     static bool is_space(char c)
     {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r';
@@ -268,7 +279,7 @@ class Parser {
     bool parse_scalar(Value &v)
     {
         skip_space();
-        if (p_ == end_) {
+        if (p_ == end_ || !count_element()) {
             return false;
         }
         if (*p_ == '"' || *p_ == '\'') {
@@ -312,6 +323,7 @@ class Parser {
 
     const char *p_;
     const char *end_;
+    size_t elements_ = 0;
 };
 
 const Node *
@@ -563,8 +575,15 @@ lvm2_parse_metadata(const std::string &text, LVM2VolumeGroup &vg)
     if (const Node *lvs = find(vgn->children, "logical_volumes", true)) {
         for (const Node &n : lvs->children) {
             LVM2LogicalVolume lv;
-            if (!n.is_section || !read_lv(n, lv)) {
+            if (!n.is_section) {
                 return false;
+            }
+            if (!read_lv(n, lv)) {
+                // Listed with what is known of it, and no segments.
+                lv = LVM2LogicalVolume();
+                lv.name = n.name;
+                get_string(n, "id", lv.id);
+                lv.visible = has_status(n, "VISIBLE");
             }
             out.lvs.push_back(std::move(lv));
         }

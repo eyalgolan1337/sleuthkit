@@ -45,9 +45,10 @@ const TSK_POOL_INFO *tsk_pool_open_sing(const TSK_VS_PART_INFO *part,
  * @type Type of pool to open (or auto detect)
  * @returns Pool structure
  */
+// clang-format off
 const TSK_POOL_INFO *tsk_pool_open(int num_vols,
                                    const TSK_VS_PART_INFO *const parts[],
-                                   TSK_POOL_TYPE_ENUM type) {
+                                   TSK_POOL_TYPE_ENUM type) try {
   tsk_error_reset();
 
   if (num_vols <= 0) {
@@ -88,7 +89,13 @@ const TSK_POOL_INFO *tsk_pool_open(int num_vols,
   }
 
   return tsk_pool_open_img(num_vols, imgs.get(), offsets.get(), type);
+} catch (const std::exception &) {
+  // out of memory
+  tsk_error_reset();
+  tsk_error_set_errno(TSK_ERR_POOL_ARG);
+  return nullptr;
 }
+// clang-format on
 
 /**
  * Open a pool at the given offset in the given image.
@@ -109,7 +116,7 @@ const TSK_POOL_INFO *tsk_pool_open_img_sing(TSK_IMG_INFO *img, TSK_OFF_T offset,
 // clang-format off
 const TSK_POOL_INFO *tsk_pool_open_img(int num_imgs, TSK_IMG_INFO *const imgs[],
                                        const TSK_OFF_T offsets[],
-                                       TSK_POOL_TYPE_ENUM type) {
+                                       TSK_POOL_TYPE_ENUM type) try {
   std::vector<APFSPool::img_t> apfs_v{};
   std::vector<LVM2Pool::img_t> lvm_v{};
 
@@ -187,6 +194,17 @@ const TSK_POOL_INFO *tsk_pool_open_img(int num_imgs, TSK_IMG_INFO *const imgs[],
   tsk_error_reset();
   tsk_error_set_errno(TSK_ERR_POOL_UNSUPTYPE);
   tsk_error_set_errstr("%d", type);
+  return nullptr;
+} catch (const std::bad_alloc &) {
+  // from a pool's constructor
+  tsk_error_reset();
+  tsk_error_set_errno(TSK_ERR_POOL_ARG);
+  tsk_error_set_errstr("tsk_pool_open_img: out of memory");
+  return nullptr;
+} catch (const std::exception &) {
+  // a number of images that no vector holds
+  tsk_error_reset();
+  tsk_error_set_errno(TSK_ERR_POOL_ARG);
   return nullptr;
 }
 // clang-format on

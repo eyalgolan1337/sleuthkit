@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -63,17 +64,16 @@ class ChangedImage {
 };
 
 // A disk with a DOS partition table (at most four partitions), each
-// partition a Fixture image (a path in the test data directory) copied
-// whole to a byte offset, in increasing order. Type 0x8e (Linux LVM), no
-// CHS addresses.
+// partition some content (a multiple of 512 bytes) at a byte offset, in
+// increasing order. Type 0x8e (Linux LVM), no CHS addresses.
 inline std::string
-dos_disk(const std::vector<std::pair<std::string, uint64_t>> &partitions)
+dos_disk_of(const std::vector<std::pair<std::string, uint64_t>> &partitions)
 {
     CPPUNIT_ASSERT(partitions.size() <= 4);
     std::string disk(512, '\0');
     for (size_t n = 0; n < partitions.size(); ++n) {
         const uint64_t offset = partitions[n].second;
-        const std::string pv = read_file(data_path(partitions[n].first));
+        const std::string &pv = partitions[n].first;
         CPPUNIT_ASSERT(pv.size() % 512 == 0);
         CPPUNIT_ASSERT(disk.size() <= offset);
         disk.resize(offset, '\0');
@@ -93,6 +93,20 @@ dos_disk(const std::vector<std::pair<std::string, uint64_t>> &partitions)
     return disk;
 }
 
+// The same, each partition a Fixture image (a path in the test data
+// directory) copied whole.
+inline std::string
+dos_disk(const std::vector<std::pair<std::string, uint64_t>> &partitions)
+{
+    std::vector<std::pair<std::string, uint64_t>> contents;
+    contents.reserve(partitions.size());
+    for (const auto &partition : partitions) {
+        contents.emplace_back(
+            read_file(data_path(partition.first)), partition.second);
+    }
+    return dos_disk_of(contents);
+}
+
 // A disk with a DOS partition table whose four partitions are the physical
 // volumes of two volume groups, out of order: the fixtures "spanning"
 // (volumes onpv0, span on both members, onpv1) and "nomda" (onpv0, onpv1;
@@ -105,7 +119,13 @@ dos_disk(const std::vector<std::pair<std::string, uint64_t>> &partitions)
 //   partition 3, at 44 MiB: nomda-pv0
 class LvmDisk {
   public:
-    LvmDisk() : image_("disk.img", content()) {}
+    LvmDisk() : image_("disk.img", content(nullptr)) {}
+
+    // The disk with `change` applied to the content of each partition
+    // (0 to 3) before it is put in place.
+    explicit LvmDisk(const std::function<void(unsigned, std::string &)> &change)
+        : image_("disk.img", content(&change))
+    {}
 
     const std::string &path() const
     {
@@ -134,12 +154,20 @@ class LvmDisk {
     }
 
   private:
-    static std::string content()
+    static std::string content(
+        const std::function<void(unsigned, std::string &)> *change)
     {
-        return dos_disk({{"lvm/spanning-pv1.img", offset(0)},
-            {"lvm/nomda-pv1.img", offset(1)},
-            {"lvm/spanning-pv0.img", offset(2)},
-            {"lvm/nomda-pv0.img", offset(3)}});
+        const char *const images[] = {"lvm/spanning-pv1.img",
+            "lvm/nomda-pv1.img", "lvm/spanning-pv0.img", "lvm/nomda-pv0.img"};
+        std::vector<std::pair<std::string, uint64_t>> partitions;
+        for (unsigned n = 0; n < 4; ++n) {
+            std::string pv = read_file(data_path(images[n]));
+            if (change != nullptr) {
+                (*change)(n, pv);
+            }
+            partitions.emplace_back(std::move(pv), offset(n));
+        }
+        return dos_disk_of(partitions);
     }
 
     ChangedImage image_;

@@ -19,7 +19,8 @@ check_PROGRAMS = test_pool
 
 test_pool_SOURCES = test_pool.cpp pool_test_data.h lvm_fixture.cpp \
     lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp auto_pool_test.cpp \
-    lvm_read_test.cpp changed_image.h vm_harness.cpp \
+    lvm_read_test.cpp changed_image.h lvm_patch.h lvm_hardening_test.cpp \
+    alloc_hook.cpp alloc_hook.h vm_harness.cpp \
     vm_manifest.cpp vm_compare.cpp vm_sha256.cpp
 
 # Test data, made before the tests run: the LVM Fixture images, their
@@ -77,6 +78,17 @@ lvm-fixtures.stamp: $(LVM_FIXTURE_FILES)
 	mv xfs.tmp xfs
 	mv apfs.tmp apfs
 	touch $@
+
+# The tests under valgrind: any error and any leak fails, but for the
+# upstream leaks listed in valgrind.supp.
+check-valgrind: test_pool$(EXEEXT) lvm-fixtures.stamp
+	valgrind --error-exitcode=1 --leak-check=full \
+	    --errors-for-leak-kinds=definite,indirect,possible \
+	    --suppressions=$(srcdir)/valgrind.supp ./test_pool$(EXEEXT)
+
+.PHONY: check-valgrind
+
+EXTRA_DIST = valgrind.supp
 
 CLEANFILES = lvm-fixtures.stamp
 

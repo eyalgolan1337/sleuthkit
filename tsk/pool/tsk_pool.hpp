@@ -64,7 +64,9 @@ class TSKPool {
   };
 
  protected:
-  TSKPool(std::vector<img_t> &&imgs) noexcept : _members{std::move(imgs)} {}
+   // clang-format off
+  // Not noexcept: constructing _uuid allocates.
+  TSKPool(std::vector<img_t> &&imgs) : _members{std::move(imgs)} {}
   
   std::vector<img_t> _members{};
   TSKGuid _uuid{};
@@ -73,6 +75,7 @@ class TSKPool {
   uint32_t _block_size{};
   uint32_t _dev_block_size{};
 };
+// clang-format on
 
 // Helper function to make it easier to set flag bits on enumerations
 template <typename T, typename = std::enable_if_t<std::is_enum<T>::value>>
