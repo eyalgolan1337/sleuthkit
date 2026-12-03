@@ -7,11 +7,17 @@
  *
  * get_img_info gives a pool image for exactly the volumes that are not
  * flagged (what it reads: lvm_read_test.cpp) and NULL with a TSK error for
- * the others. Several members open together from #69.
+ * the others.
+ *
+ * The members of a volume group opened together (#69): in any order, with
+ * different versions of the metadata, without a metadata area, in
+ * partitions of one disk; and what is no pool (a member twice, members of
+ * two volume groups, a member that is no physical volume).
  */
 #include "changed_image.h"
 #include "lvm_fixture.h"
 #include "pool_test_data.h"
+#include "sha256.h"
 
 #include <tsk/libtsk.h>
 
@@ -364,6 +370,108 @@ opens_with_text(const std::string &what, const std::string &text,
 
 } // namespace
 
+// The SHA-256 of `len` bytes at `off` of the image, read in 1 MiB pieces.
+std::string
+sha256_of(TSK_IMG_INFO *img, uint64_t off, uint64_t len)
+{
+    tskval::Sha256 h;
+    std::vector<char> buf(1 << 20);
+    uint64_t done = 0;
+    while (done < len) {
+        const size_t want =
+            static_cast<size_t>(std::min<uint64_t>(buf.size(), len - done));
+        const ssize_t n = tsk_img_read(
+            img, static_cast<TSK_OFF_T>(off + done), buf.data(), want);
+        CPPUNIT_ASSERT_EQUAL(static_cast<ssize_t>(want), n);
+        h.update(buf.data(), want);
+        done += want;
+    }
+    return h.hex_digest();
+}
+
+// Physical volumes of Fixture images as the members of one pool, in the
+// order given, each in its own image.
+class Members {
+  public:
+    explicit Members(const std::vector<FixturePv> &pvs)
+    {
+        for (const FixturePv &pv : pvs) {
+            images_.push_back(open_image(pv.image));
+            imgs_.push_back(images_.back().get());
+            offsets_.push_back(static_cast<TSK_OFF_T>(pv.offset));
+        }
+    }
+
+    PoolPtr open(TSK_POOL_TYPE_ENUM type) const
+    {
+        tsk_error_reset();
+        return PoolPtr(tsk_pool_open_img(static_cast<int>(imgs_.size()),
+            imgs_.data(), offsets_.data(), type));
+    }
+
+    void expect_no_pool(const std::string &what) const
+    {
+        for (const TSK_POOL_TYPE_ENUM type : BOTH_TYPES) {
+            const PoolPtr pool = open(type);
+            CPPUNIT_ASSERT_MESSAGE(what + type_name(type), pool == nullptr);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                what + type_name(type), no_pool_errno(type), last_errno());
+        }
+    }
+
+  private:
+    std::vector<ImgPtr> images_;
+    std::vector<TSK_IMG_INFO *> imgs_;
+    std::vector<TSK_OFF_T> offsets_;
+};
+
+// The pool of every member of a fixture's volume group against its record:
+// every volume listed; the linear ones (striped from #70) not flagged, with
+// a pool image, img_offset plus the volume's size long, whose content
+// hashes to the record's; the others flagged, without one. Returns the
+// number of volumes read.
+unsigned
+check_group(const std::string &what, const TSK_POOL_INFO *pool,
+    const FixtureRecord &rec)
+{
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(what, TSK_POOL_TYPE_LVM, pool->ctype);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(what, uint32_t(512), pool->block_size);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        what, rec.extents * rec.extent_sectors, pool->num_blocks);
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+        what, static_cast<int>(rec.lvs.size()), pool->num_vols);
+    unsigned read = 0;
+    const TSK_POOL_VOLUME_INFO *vol = pool->vol_list;
+    for (const FixtureLv &lv : rec.lvs) {
+        const std::string w = what + " " + lv.name;
+        CPPUNIT_ASSERT_MESSAGE(w, vol != nullptr);
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(w, lv.name, std::string(vol->desc));
+        const bool openable = lv.openable && lv.type == "linear";
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(w,
+            openable ? 0 : static_cast<int>(TSK_POOL_VOLUME_FLAG_NOT_OPENABLE),
+            static_cast<int>(vol->flags));
+        tsk_error_reset();
+        const ImgPtr vol_img(pool->get_img_info(pool, vol->block));
+        if (openable) {
+            CPPUNIT_ASSERT_MESSAGE(w, vol_img != nullptr);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(w,
+                static_cast<TSK_OFF_T>(pool->img_offset + lv.size),
+                vol_img->size);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(w, lv.sha256,
+                sha256_of(vol_img.get(), pool->img_offset, lv.size));
+            ++read;
+        }
+        else {
+            CPPUNIT_ASSERT_MESSAGE(w, vol_img == nullptr);
+            CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                w, uint32_t(TSK_ERR_POOL_GENPOOL), last_errno());
+        }
+        vol = vol->next;
+    }
+    CPPUNIT_ASSERT_MESSAGE(what, vol == nullptr);
+    return read;
+}
+
 class LvmOpenTest : public CppUnit::TestFixture {
     CPPUNIT_TEST_SUITE(LvmOpenTest);
     CPPUNIT_TEST(each_member_opens_with_the_volume_list);
@@ -383,7 +491,13 @@ class LvmOpenTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(pool_type_names);
     CPPUNIT_TEST(not_a_pool);
     CPPUNIT_TEST(apfs_is_still_detected);
-    CPPUNIT_TEST(several_members_do_not_open_yet);
+    CPPUNIT_TEST(members_open_together_in_any_order);
+    CPPUNIT_TEST(highest_sequence_number_wins);
+    CPPUNIT_TEST(member_the_newest_metadata_no_longer_lists);
+    CPPUNIT_TEST(duplicated_member_is_no_pool);
+    CPPUNIT_TEST(members_of_different_volume_groups_are_no_pool);
+    CPPUNIT_TEST(member_that_is_no_physical_volume);
+    CPPUNIT_TEST(members_in_partitions_of_one_disk);
     CPPUNIT_TEST_SUITE_END();
 
   public:
@@ -932,35 +1046,229 @@ class LvmOpenTest : public CppUnit::TestFixture {
     }
 
     // The members of a volume group of two physical volumes, opened
-    // together with tsk_pool_open_img: not before #69.
-    void several_members_do_not_open_yet()
+    // together with tsk_pool_open_img in either order (#69): one pool at
+    // the first member's offset that lists every volume; each linear volume
+    // (striped ones from #70) gives a pool image whose content hashes to
+    // the record's, also the one with a segment on each member (spanning)
+    // and the one on a member without a metadata area (nomda).
+    void members_open_together_in_any_order()
     {
         unsigned groups = 0;
+        unsigned read = 0;
         for (const std::string &name : pooltest::lvm_fixture_names()) {
             const FixtureRecord rec = record(name);
-            if (rec.pvs.size() < 2) {
+            if (rec.pvs.size() != 2) {
                 continue;
             }
             ++groups;
-            std::vector<ImgPtr> images;
-            std::vector<TSK_IMG_INFO *> imgs;
-            std::vector<TSK_OFF_T> offsets;
-            for (const FixturePv &pv : rec.pvs) {
-                images.push_back(open_image(pv.image));
-                imgs.push_back(images.back().get());
-                offsets.push_back(static_cast<TSK_OFF_T>(pv.offset));
-            }
-            for (const TSK_POOL_TYPE_ENUM type : BOTH_TYPES) {
-                tsk_error_reset();
-                const PoolPtr pool(
-                    tsk_pool_open_img(static_cast<int>(imgs.size()),
-                        imgs.data(), offsets.data(), type));
-                CPPUNIT_ASSERT_MESSAGE(name + type_name(type), pool == nullptr);
-                CPPUNIT_ASSERT_EQUAL_MESSAGE(
-                    name + type_name(type), no_pool_errno(type), last_errno());
+            for (const bool reversed : {false, true}) {
+                std::vector<FixturePv> pvs = rec.pvs;
+                if (reversed) {
+                    std::reverse(pvs.begin(), pvs.end());
+                }
+                const Members members(pvs);
+                for (const TSK_POOL_TYPE_ENUM type : BOTH_TYPES) {
+                    const std::string what =
+                        name + (reversed ? " reversed" : "") + type_name(type);
+                    const PoolPtr pool = members.open(type);
+                    CPPUNIT_ASSERT_MESSAGE(what, pool != nullptr);
+                    read += check_group(what, pool.get(), rec);
+                }
             }
         }
         CPPUNIT_ASSERT_EQUAL(3u, groups); // spanning, striped, nomda
+        // spanning 3 and nomda 2, in two orders, as two types.
+        CPPUNIT_ASSERT_EQUAL(20u, read);
+    }
+
+    // Members that carry different versions of the metadata: the one with
+    // the highest sequence number is used, whichever member has it and
+    // wherever it is in the list. Copies of the fixture "spanning" in which
+    // one member's metadata is newer (seqno 2) and names the second volume
+    // differently.
+    void highest_sequence_number_wins()
+    {
+        const FixtureRecord rec = record("spanning");
+        for (const size_t newer : {size_t(0), size_t(1)}) {
+            std::string image =
+                read_file(pooltest::data_path("lvm/" + rec.pvs[newer].image));
+            std::string text = metadata_text(image);
+            text = replaced(text, "\nseqno = 1\n", "\nseqno = 2\n");
+            text = replaced(text, "\nspan {\n", "\nrenamed {\n");
+            set_metadata_text(image, text);
+            const ChangedImage changed("newer.img", image);
+            const ImgPtr newer_img = open_path(changed.path());
+            const ImgPtr older_img = open_image(rec.pvs[1 - newer].image);
+            for (const bool newer_first : {false, true}) {
+                TSK_IMG_INFO *const imgs[] = {
+                    newer_first ? newer_img.get() : older_img.get(),
+                    newer_first ? older_img.get() : newer_img.get()};
+                const TSK_OFF_T offsets[] = {0, 0};
+                for (const TSK_POOL_TYPE_ENUM type : BOTH_TYPES) {
+                    const std::string what = "newer on pv" +
+                        std::to_string(newer) +
+                        (newer_first ? " first" : " last") + type_name(type);
+                    tsk_error_reset();
+                    const PoolPtr pool(
+                        tsk_pool_open_img(2, imgs, offsets, type));
+                    CPPUNIT_ASSERT_MESSAGE(what, pool != nullptr);
+                    CPPUNIT_ASSERT_EQUAL_MESSAGE(what, 3, pool->num_vols);
+                    const TSK_POOL_VOLUME_INFO *vol = pool->vol_list->next;
+                    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                        what, std::string("renamed"), std::string(vol->desc));
+                    // Both members are present, whichever metadata is used.
+                    CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                        what, 0, static_cast<int>(vol->flags));
+                    const ImgPtr vol_img(
+                        pool->get_img_info(pool.get(), vol->block));
+                    CPPUNIT_ASSERT_MESSAGE(what, vol_img != nullptr);
+                    CPPUNIT_ASSERT_EQUAL_MESSAGE(what, rec.lvs[1].sha256,
+                        sha256_of(
+                            vol_img.get(), pool->img_offset, rec.lvs[1].size));
+                }
+            }
+        }
+    }
+
+    // A member whose own metadata is older and of the same volume group,
+    // but which the newest metadata no longer lists (its physical volume
+    // was taken out of the group while it was away): the pool opens from
+    // the newest metadata, and the volumes it had are on a physical volume
+    // that is not there. A copy of spanning-pv0 with seqno 2, in which pv1
+    // has another identifier.
+    void member_the_newest_metadata_no_longer_lists()
+    {
+        const FixtureRecord rec = record("spanning");
+        std::string image =
+            read_file(pooltest::data_path("lvm/" + rec.pvs[0].image));
+        std::string text = metadata_text(image);
+        text = replaced(text, "\nseqno = 1\n", "\nseqno = 2\n");
+        std::string other = rec.pvs[1].uuid;
+        other[0] = other[0] == 'x' ? 'y' : 'x';
+        text = replaced(text, rec.pvs[1].uuid, other);
+        set_metadata_text(image, text);
+        const ChangedImage changed("newer.img", image);
+        const ImgPtr newer_img = open_path(changed.path());
+        const ImgPtr older_img = open_image(rec.pvs[1].image);
+        const TSK_OFF_T offsets[] = {0, 0};
+        for (const bool newer_first : {false, true}) {
+            TSK_IMG_INFO *const imgs[] = {
+                newer_first ? newer_img.get() : older_img.get(),
+                newer_first ? older_img.get() : newer_img.get()};
+            tsk_error_reset();
+            const PoolPtr pool(
+                tsk_pool_open_img(2, imgs, offsets, TSK_POOL_TYPE_LVM));
+            CPPUNIT_ASSERT(pool != nullptr);
+            CPPUNIT_ASSERT_EQUAL(3, pool->num_vols);
+            // onpv0 is readable; span and onpv1 need the one not there.
+            const TSK_POOL_VOLUME_INFO *vol = pool->vol_list;
+            CPPUNIT_ASSERT_EQUAL(0, static_cast<int>(vol->flags));
+            CPPUNIT_ASSERT_EQUAL(rec.lvs[0].sha256,
+                sha256_of(ImgPtr(pool->get_img_info(pool.get(), 1)).get(),
+                    pool->img_offset, rec.lvs[0].size));
+            for (vol = vol->next; vol != nullptr; vol = vol->next) {
+                CPPUNIT_ASSERT_EQUAL(
+                    static_cast<int>(TSK_POOL_VOLUME_FLAG_NOT_OPENABLE),
+                    static_cast<int>(vol->flags));
+            }
+        }
+    }
+
+    // The same physical volume given twice is no pool.
+    void duplicated_member_is_no_pool()
+    {
+        for (const char *const name : {"spanning", "nomda", "wrapped"}) {
+            const FixtureRecord rec = record(name);
+            for (const FixturePv &pv : rec.pvs) {
+                const Members twice({pv, pv});
+                twice.expect_no_pool(std::string(name) + " twice " + pv.name);
+            }
+        }
+        // Also next to the other member, which would make the group whole.
+        const FixtureRecord rec = record("spanning");
+        const Members three({rec.pvs[0], rec.pvs[1], rec.pvs[0]});
+        three.expect_no_pool("spanning pv0 pv1 pv0");
+    }
+
+    // Members of two different volume groups are no pool: with metadata
+    // each, in either order; and a member without a metadata area next to
+    // the metadata of a volume group that is not its own.
+    void members_of_different_volume_groups_are_no_pool()
+    {
+        const FixturePv spanning = record("spanning").pvs[0];
+        const FixturePv striped = record("striped").pvs[1];
+        const FixturePv nomda = record("nomda").pvs[1];
+        CPPUNIT_ASSERT(!nomda.has_mda);
+        Members({spanning, striped}).expect_no_pool("spanning striped");
+        Members({striped, spanning}).expect_no_pool("striped spanning");
+        Members({spanning, nomda}).expect_no_pool("spanning nomda");
+        Members({nomda, spanning}).expect_no_pool("nomda spanning");
+    }
+
+    // A member that is not an LVM physical volume makes the open fail,
+    // wherever it is in the list.
+    void member_that_is_no_physical_volume()
+    {
+        const FixtureRecord rec = record("spanning");
+        const ChangedImage zeros("zeros.img", std::string(1 << 20, '\0'));
+        const ImgPtr none = open_path(zeros.path());
+        const ImgPtr pv0 = open_image(rec.pvs[0].image);
+        const ImgPtr pv1 = open_image(rec.pvs[1].image);
+        const TSK_OFF_T offsets[] = {0, 0, 0};
+        for (unsigned at = 0; at < 3; ++at) {
+            std::vector<TSK_IMG_INFO *> imgs = {pv0.get(), pv1.get()};
+            imgs.insert(imgs.begin() + at, none.get());
+            for (const TSK_POOL_TYPE_ENUM type : BOTH_TYPES) {
+                tsk_error_reset();
+                const PoolPtr pool(
+                    tsk_pool_open_img(3, imgs.data(), offsets, type));
+                CPPUNIT_ASSERT_MESSAGE(std::to_string(at), pool == nullptr);
+                CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                    std::to_string(at), no_pool_errno(type), last_errno());
+            }
+        }
+    }
+
+    // Two volume groups on one disk, their members four partitions out of
+    // order (changed_image.h, lvm_disk): tsk_pool_open with the partitions
+    // of one group, each member at its own offset in the one image. The
+    // pool is at the first partition given.
+    void members_in_partitions_of_one_disk()
+    {
+        const pooltest::LvmDisk disk;
+        const ImgPtr img = open_path(disk.path());
+        const std::unique_ptr<TSK_VS_INFO, VsCloser> vs(
+            tsk_vs_open(img.get(), 0, TSK_VS_TYPE_DOS));
+        CPPUNIT_ASSERT(vs != nullptr);
+        struct Group {
+            const char *fixture;
+            std::vector<unsigned> partitions; // of pv0, pv1
+        };
+        const Group groups[] = {{"spanning", {2, 0}}, {"nomda", {3, 1}}};
+        unsigned read = 0;
+        for (const Group &group : groups) {
+            const FixtureRecord rec = record(group.fixture);
+            for (const bool reversed : {false, true}) {
+                std::vector<const TSK_VS_PART_INFO *> parts;
+                parts.reserve(group.partitions.size());
+                for (const unsigned n : group.partitions) {
+                    parts.push_back(disk.partition(vs.get(), n));
+                }
+                if (reversed) {
+                    std::reverse(parts.begin(), parts.end());
+                }
+                const std::string what =
+                    std::string(group.fixture) + (reversed ? " reversed" : "");
+                tsk_error_reset();
+                const PoolPtr pool(
+                    tsk_pool_open(2, parts.data(), TSK_POOL_TYPE_DETECT));
+                CPPUNIT_ASSERT_MESSAGE(what, pool != nullptr);
+                CPPUNIT_ASSERT_EQUAL_MESSAGE(
+                    what, uint64_t(parts[0]->start) * 512, pool->img_offset);
+                read += check_group(what, pool.get(), rec);
+            }
+        }
+        CPPUNIT_ASSERT_EQUAL(10u, read); // spanning 3, nomda 2, two orders
     }
 };
 CPPUNIT_TEST_SUITE_REGISTRATION(LvmOpenTest);

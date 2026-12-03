@@ -77,6 +77,10 @@ struct Manifest {
     std::string error_code;   // short token: [a-z0-9-]+, e.g. "fs-open"
     std::string error_detail; // free text, any bytes
     std::vector<Entry> entries;
+    // Paths the text listed more than once, each once, in the order found
+    // (read_manifest with RepeatedPaths::Record; `entries` has the first
+    // line of each).
+    std::vector<std::string> repeated_paths;
 };
 
 // Path encoding: every byte outside '!'..'~' (0x21-0x7E), and '%' itself,
@@ -115,7 +119,14 @@ void write_manifest(std::ostream &out, const Manifest &m);
 
 // Reads a whole Manifest. Fails, with `error` naming the line, on a missing
 // header, a malformed line or a duplicate path.
-bool read_manifest(std::istream &in, Manifest &m, std::string &error);
+//
+// A path listed twice is an error too, unless `repeated` is Record: a run's
+// Manifest may list one, when TSK gives two names of the same bytes in one
+// directory. The first line is kept and the path goes to repeated_paths,
+// for the comparison step to report.
+enum class RepeatedPaths { Reject, Record };
+bool read_manifest(std::istream &in, Manifest &m, std::string &error,
+    RepeatedPaths repeated = RepeatedPaths::Reject);
 
 } // namespace tskval
 

@@ -208,10 +208,10 @@ read_known_failures(
             }
         }
         else if (k.difference != "missing" && k.difference != "extra" &&
-            !is_compared_field(k.difference)) {
+            k.difference != "duplicate" && !is_compared_field(k.difference)) {
             return fail("bad difference '" + k.difference +
-                "' (expected missing, extra, a compared field, a summary "
-                "field or error:<code>)");
+                "' (expected missing, extra, duplicate, a compared field, a "
+                "summary field or error:<code>)");
         }
         const std::string key =
             k.check + ' ' + k.partition + ' ' + subject + ' ' + k.difference;
@@ -299,11 +299,11 @@ namespace {
 // One difference between Ground truth and the run, before classification.
 struct Difference {
     std::string path;
-    std::string difference; // "missing", "extra" or a field name
+    std::string difference; // "missing", "extra", "duplicate" or a field name
     std::string gt_value;   // as written in a Manifest; empty if no entry
     std::string run_value;
-    const Entry *gt;  // null for "extra"
-    const Entry *run; // null for "missing"
+    const Entry *gt;  // null for "extra" and "duplicate"
+    const Entry *run; // null for "missing" and "duplicate"
 };
 
 std::vector<std::string>
@@ -361,6 +361,10 @@ differences(const Manifest &gt, const Manifest &run)
                 nullptr, r.second});
         }
     }
+    // A path the run lists more than once, whatever its first line shows.
+    for (const std::string &path : run.repeated_paths) {
+        out.push_back({path, "duplicate", "", "", nullptr, nullptr});
+    }
     std::stable_sort(
         out.begin(), out.end(), [](const Difference &a, const Difference &b) {
             return a.path < b.path;
@@ -381,6 +385,9 @@ describe(const Difference &d)
     }
     if (d.difference == "extra") {
         return path + ": in the run, not in Ground truth";
+    }
+    if (d.difference == "duplicate") {
+        return path + ": in the run more than once";
     }
     return path + ": " + d.difference + " differs: Ground truth " + d.gt_value +
         ", run " + d.run_value;
@@ -562,8 +569,11 @@ judge(CompareResult &r, const WholeRun &ground_truth, const WholeRun &run,
                     describe(d) + " (" + known_text(*known[i]) + ")");
                 continue;
             }
+            // A path listed twice is no change in the file system.
             const std::string why =
-                options.mode == Mode::BestEffort ? tolerance(d, options) : "";
+                options.mode == Mode::BestEffort && d.difference != "duplicate"
+                ? tolerance(d, options)
+                : "";
             if (!why.empty()) {
                 add(r, Severity::Warning, d.path, d.difference,
                     describe(d) + " (tolerated: " + why + ")");

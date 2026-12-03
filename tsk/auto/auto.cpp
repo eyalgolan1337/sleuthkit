@@ -269,6 +269,82 @@ TskAuto::findFilesInImg()
     return findFilesInVs(0);
 }
 
+/** \internal
+ * LVM (the fork's, #69): opens the LVM pool whose members are at the given
+ * byte offsets of the image.
+ * @return the pool, or NULL if they are not physical volumes of one volume group
+ */
+static const TSK_POOL_INFO *
+lvmOpenMembers(
+    TSK_IMG_INFO *a_img_info, const std::vector<TSK_OFF_T> &a_offsets)
+{
+    std::vector<TSK_IMG_INFO *> imgs(a_offsets.size(), a_img_info);
+    const TSK_POOL_INFO *pool = tsk_pool_open_img(
+        (int)imgs.size(), imgs.data(), a_offsets.data(), TSK_POOL_TYPE_LVM);
+    if (pool == NULL) {
+        tsk_error_reset();
+    }
+    return pool;
+}
+
+/** \internal
+ * LVM (the fork's, #69): tells if the two byte offsets of the image hold
+ * physical volumes that open together as one LVM pool.
+ */
+static bool
+lvmOpenTogether(TSK_IMG_INFO *a_img_info, TSK_OFF_T a_first, TSK_OFF_T a_second)
+{
+    std::vector<TSK_OFF_T> offsets;
+    offsets.push_back(a_first);
+    offsets.push_back(a_second);
+    const TSK_POOL_INFO *both = lvmOpenMembers(a_img_info, offsets);
+    if (both == NULL) {
+        return false;
+    }
+    tsk_pool_close(both);
+    return true;
+}
+
+/** \internal
+ * LVM (the fork's, #69): tells if the physical volume at a_start belongs to a
+ * volume group that was already walked from another of its physical volumes
+ * (an LVM pool in a_poolInfos, which starts at the member it was found at).
+ */
+static bool
+lvmGroupWalked(TSK_IMG_INFO *a_img_info,
+    const std::vector<const TSK_POOL_INFO *> &a_poolInfos, TSK_OFF_T a_start)
+{
+    for (size_t i = 0; i < a_poolInfos.size(); i++) {
+        const TSK_POOL_INFO *walked = a_poolInfos[i];
+        if ((walked->ctype == TSK_POOL_TYPE_LVM) &&
+            ((TSK_OFF_T)walked->img_offset != a_start) &&
+            lvmOpenTogether(
+                a_img_info, (TSK_OFF_T)walked->img_offset, a_start)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** \internal
+ * LVM (the fork's, #69): tells if the volume at a_start, which is no pool
+ * alone, is a physical volume of a volume group whose metadata is in another
+ * volume of the volume system (a physical volume with no metadata area).
+ */
+static bool
+lvmMemberOfGroup(TSK_IMG_INFO *a_img_info, const TSK_VS_INFO *a_vs_info,
+    TSK_VS_PART_FLAG_ENUM a_flags, TSK_OFF_T a_start)
+{
+    for (const TSK_VS_PART_INFO *part = a_vs_info->part_list; part != NULL;
+        part = part->next) {
+        const TSK_OFF_T part_start = part->start * a_vs_info->block_size;
+        if (((part->flags & a_flags) != 0) && (part_start != a_start) &&
+            lvmOpenTogether(a_img_info, a_start, part_start)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** \internal
  * Volume system walk callback function that will analyze
@@ -298,10 +374,27 @@ TSK_WALK_RET_ENUM
 
     // process it
     if (tsk->hasPool(a_vs_part->start * a_vs_part->vs->block_size)) {
-        if (TSK_STOP == tsk->findFilesInPool(a_vs_part->start * a_vs_part->vs->block_size)
-            || tsk->getStopProcessing()) {
+        /* LVM (the fork's, #69): a volume group is walked once, from the
+         * first of its physical volumes that the walk reaches, with every
+         * physical volume of it in this volume system as a member. */
+        if (lvmGroupWalked(tsk->m_img_info, tsk->m_poolInfos,
+                a_vs_part->start * a_vs_part->vs->block_size)) {
+            return TSK_WALK_CONT;
+        }
+        if (TSK_STOP ==
+                tsk->findFilesInPoolInt(
+                    a_vs_part->start * a_vs_part->vs->block_size,
+                    TSK_POOL_TYPE_DETECT, a_vs_part->vs) ||
+            tsk->getStopProcessing()) {
             return TSK_WALK_STOP;
         }
+    }
+    else if (lvmMemberOfGroup(tsk->m_img_info, a_vs_part->vs,
+                 tsk->m_volFilterFlags,
+                 a_vs_part->start * a_vs_part->vs->block_size)) {
+        /* LVM (the fork's, #69): its volume group is walked from a volume
+         * that holds the metadata; there is no file system to look for. */
+        return TSK_WALK_CONT;
     }
     else {
         TSK_RETVAL_ENUM retval2 = tsk->findFilesInFsRet(
@@ -445,6 +538,22 @@ TskAuto::findFilesInPool(TSK_OFF_T start)
 uint8_t 
 TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
 {
+    return findFilesInPoolInt(start, ptype, NULL);
+}
+
+/** \internal
+* The same as findFilesInPool, for a pool found in a volume of a volume system.
+* @param start Byte offset to start analyzing from.
+* @param ptype The type of pool
+* @param vs_info The volume system, or NULL if there is none. The other volumes
+* of it (of the types set with setVolFilterFlags()) that hold a physical
+* volume of the same LVM volume group become members of the pool.
+* @return 1 if an error occurred (message will have been registered), 0 on success
+*/
+uint8_t
+TskAuto::findFilesInPoolInt(
+    TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype, const TSK_VS_INFO *vs_info)
+{
     if (!m_img_info) {
         tsk_error_reset();
         tsk_error_set_errno(TSK_ERR_AUTO_NOTOPEN);
@@ -453,12 +562,35 @@ TskAuto::findFilesInPool(TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype)
         return TSK_ERR;
     }
 
-    const auto pool = tsk_pool_open_img_sing(m_img_info, start, ptype);
+    auto pool = tsk_pool_open_img_sing(m_img_info, start, ptype);
     if (pool == nullptr) {
         tsk_error_set_errstr2(
             "findFilesInPool: Error opening pool");
         registerError();
         return TSK_ERR;
+    }
+
+    /* LVM (the fork's, #69): the other physical volumes of the volume group
+     * that the volume system holds join the pool, one at a time, so that
+     * one that cannot (the same physical volume a second time) is left out. */
+    if ((pool->ctype == TSK_POOL_TYPE_LVM) && (vs_info != NULL)) {
+        std::vector<TSK_OFF_T> members(1, start);
+        for (const TSK_VS_PART_INFO *part = vs_info->part_list; part != NULL;
+            part = part->next) {
+            const TSK_OFF_T part_start = part->start * vs_info->block_size;
+            if (((part->flags & m_volFilterFlags) == 0) ||
+                (part_start == start)) {
+                continue;
+            }
+            members.push_back(part_start);
+            const TSK_POOL_INFO *larger = lvmOpenMembers(m_img_info, members);
+            if (larger == NULL) {
+                members.pop_back();
+                continue;
+            }
+            tsk_pool_close(pool);
+            pool = larger;
+        }
     }
 
     // see if the super class wants to continue with this.

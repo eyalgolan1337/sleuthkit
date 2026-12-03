@@ -8,7 +8,7 @@
  * \file lvm2_pool_compat.hpp
  * \internal
  * The native LVM2 pool: a volume group read from the metadata on its
- * physical volumes, with no library. Unrelated to the libvslvm wrapper in
+ * physical volumes (the members), with no library. Unrelated to the libvslvm wrapper in
  * tsk_lvm.hpp and lvm_pool_compat.hpp, which nothing uses.
  */
 #pragma once
@@ -21,14 +21,16 @@
 
 class LVM2Pool : public TSKPool {
   public:
-    /// Throws std::runtime_error if the members are not a volume group.
+    /// The members are physical volumes of one volume group, in any order;
+    /// not all of them need to be there. Throws std::runtime_error if they
+    /// are not.
     LVM2Pool(std::vector<img_t> &&imgs);
 
     // Not copyable because of the TSK_IMG_INFO pointer
     LVM2Pool(const LVM2Pool &) = delete;
     LVM2Pool &operator=(const LVM2Pool &) = delete;
 
-    /// Raw bytes of the physical volume.
+    /// Raw bytes of the first member.
     ssize_t read(
         uint64_t address, char *buf, size_t buf_size) const noexcept final;
 
@@ -38,8 +40,9 @@ class LVM2Pool : public TSKPool {
     }
 
     /// True if every segment of the volume is linear (one stripe; striped
-    /// segments are not read yet), lies on the physical volume of this pool
-    /// and fits it, and every byte of the volume has an image offset.
+    /// segments are not read yet), lies on a physical volume that is a
+    /// member of this pool and fits it, and every byte of the volume has an
+    /// image offset.
     bool openable(const LVM2LogicalVolume &lv) const;
 
     /// Reads `len` bytes at byte `offset` of an openable logical volume.
@@ -49,7 +52,23 @@ class LVM2Pool : public TSKPool {
         size_t len) const;
 
   protected:
-    bool load_volume_group(const LVM2Label &label);
+    /// A member of the pool: a physical volume of the metadata and where
+    /// it is.
+    struct Member {
+        const LVM2PhysicalVolume *pv;
+        TSK_IMG_INFO *img;
+        TSK_OFF_T offset; ///< Start of the physical volume within the image
+        /// Where its first extent starts on it, in bytes.
+        uint64_t pe_start_bytes() const noexcept
+        {
+            return pv->pe_start * LVM2_SECTOR_SIZE;
+        }
+    };
+
+    bool load_volume_group(const std::vector<LVM2Label> &labels);
+    /// The member that is the physical volume of this section name in the
+    /// metadata, or NULL if that one was not given.
+    const Member *find_member(const std::string &pv_name) const;
 
     /// Size of an extent, and of an openable volume, in bytes.
     uint64_t extent_bytes() const noexcept
@@ -60,18 +79,13 @@ class LVM2Pool : public TSKPool {
     {
         return lv.extent_count * extent_bytes();
     }
-    /// Where the member's first extent starts on it, in bytes.
-    uint64_t pe_start_bytes() const noexcept
-    {
-        return _member_pv->pe_start * LVM2_SECTOR_SIZE;
-    }
 
+    /// The first member: its offset is the pool's.
     TSK_IMG_INFO *_img;
-    /// Start of the physical volume within the image
     TSK_OFF_T _offset;
     LVM2VolumeGroup _vg;
-    /// The member's section in the metadata's physical_volumes, or NULL
-    const LVM2PhysicalVolume *_member_pv = nullptr;
+    /// The members that the metadata lists as physical volumes.
+    std::vector<Member> _present;
 };
 
 class LVM2PoolCompat : public TSKPoolCompat<LVM2Pool> {

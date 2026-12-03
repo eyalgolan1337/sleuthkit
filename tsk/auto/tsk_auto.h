@@ -265,6 +265,8 @@ class TskAuto {
         const TSK_VS_PART_INFO * vs_part, void *ptr);
 
     TSK_RETVAL_ENUM findFilesInFsInt(TSK_FS_INFO *, TSK_INUM_T inum);
+    uint8_t findFilesInPoolInt(
+        TSK_OFF_T start, TSK_POOL_TYPE_ENUM ptype, const TSK_VS_INFO *vs_info);
 
     std::string m_curVsPartDescr; ///< description string of the current volume being processed
     TSK_VS_PART_FLAG_ENUM m_curVsPartFlag; ///< Flag of the current volume being processed
