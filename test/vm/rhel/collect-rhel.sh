@@ -123,8 +123,7 @@ log "copying the guest tools to $GUEST_DIR"
 tar -C "$REPO/build/guest-static" -c bin/tsk-corpus bin/capture-ground-truth -C "$HERE" rhel-guest.sh |
     gssh "$STEP_TIMEOUT" sh -c "rm -rf $GUEST_DIR && mkdir -p $GOUT && tar -x -C $GUEST_DIR" ||
     fail_collect "could not copy the guest tools to the RHEL VM"
-gssh 60 cat /etc/redhat-release >"$OUT/release.txt" 2>&1
-gssh 60 sh -c 'lvm version | head -n1' >>"$OUT/release.txt" 2>&1
+step release release && cp "$OUT/guest/release.log" "$OUT/release.txt"
 
 sda_vg=
 pool_volume=

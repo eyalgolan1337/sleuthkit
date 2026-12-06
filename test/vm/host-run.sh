@@ -69,7 +69,7 @@ if [[ ${1:-} == --pool-volume ]]; then
     shift 2
 fi
 if (($# < 3)); then
-    sed -n '2,43p' "$0" >&2
+    sed -n '2,42p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3

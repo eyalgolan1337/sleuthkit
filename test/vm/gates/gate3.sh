@@ -297,14 +297,24 @@ gate3_vgcfgbackup_check() {
         item_warn "$what: $tool wrote to standard error: $(head -n1 "$dir/$base.err")"
     fi
     echo "== comparison with vgcfgbackup${types:+ and lv-types.txt}"
+    gate3_pstat_findings "$what: " "$command" "$gdir/vgcfgbackup.txt" "${types[@]}" "$dir/$base.out" || ok=
+    [[ -n $ok ]]
+}
+
+# gate3_pstat_findings PREFIX ARG...: runs lib/pstat_check.py ARG... and turns
+# its findings into items, each prefixed with PREFIX: "OK" lines into notes,
+# "FAIL" lines and anything else into failures. Fails if any failure.
+gate3_pstat_findings() {
+    local prefix=$1 line ok=1
+    shift
     while IFS= read -r line; do
         echo "$line"
         case $line in
-        'OK   '*) item_note "$what: ${line#OK   }" ;;
-        'FAIL '*) item_fail "$what: ${line#FAIL }"; ok= ;;
-        *) item_fail "$what: pstat_check.py: $line"; ok= ;;
+        'OK   '*) item_note "$prefix${line#OK   }" ;;
+        'FAIL '*) item_fail "$prefix${line#FAIL }"; ok= ;;
+        *) item_fail "${prefix}pstat_check.py: $line"; ok= ;;
         esac
-    done < <("$VALIDATE_LIB/pstat_check.py" "$command" "$gdir/vgcfgbackup.txt" "${types[@]}" "$dir/$base.out" 2>&1)
+    done < <("$VALIDATE_LIB/pstat_check.py" "$@" 2>&1)
     [[ -n $ok ]]
 }
 
@@ -448,9 +458,11 @@ gate3_rhel_auto() {
 
 # The RHEL VM's TskAuto walk record check of one disk: the record of a
 # TskAuto walk of the whole .vmdk against that disk's volume group metadata
-# and blkid's types (lib/pstat_check.py compare-walk), as gate3_walk.
+# and blkid's types (lib/pstat_check.py compare-walk), as gate3_walk. On sdb,
+# a physical volume on the whole disk, the pool must start at byte 0.
 gate3_rhel_walk() {
-    local disk=$1 dir=$RUN_DIR/vm-rhel/walk-$1 g=$RUN_DIR/vm-rhel/guest line ok=1
+    local disk=$1 dir=$RUN_DIR/vm-rhel/walk-$1 g=$RUN_DIR/vm-rhel/guest offset=()
+    [[ $disk == sdb ]] && offset=(--pool-offset 0)
     if [[ ! -f $dir/steps.tsv ]]; then
         item_fail "the whole $disk was not walked: the collection stopped before it (see the RHEL VM check)"
         return 1
@@ -463,16 +475,8 @@ gate3_rhel_walk() {
     echo "== walk record"
     cat "$dir/walk.out"
     echo "== comparison with vgcfgbackup and lv-types"
-    while IFS= read -r line; do
-        echo "$line"
-        case $line in
-        'OK   '*) item_note "${line#OK   }" ;;
-        'FAIL '*) item_fail "${line#FAIL }"; ok= ;;
-        *) item_fail "pstat_check.py: $line"; ok= ;;
-        esac
-    done < <("$VALIDATE_LIB/pstat_check.py" compare-walk "$g/$disk-vgcfgbackup.txt" \
-        "$g/$disk-lv-types.txt" "$dir/walk.out" 2>&1)
-    [[ -n $ok ]]
+    gate3_pstat_findings "" compare-walk "$g/$disk-vgcfgbackup.txt" \
+        "$g/$disk-lv-types.txt" "$dir/walk.out" "${offset[@]}"
 }
 
 gate_3() {

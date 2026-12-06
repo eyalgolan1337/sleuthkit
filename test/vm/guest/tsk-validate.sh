@@ -319,17 +319,30 @@ cmd_pool_volume() {
 # the partitions MEMBERS (the pool volume flags check, #70). The metadata
 # doesn't change during a run, so nothing is frozen; DEV's buffer cache is
 # flushed first (#9).
+# lv_type DEV: blkid's TYPE of the volume DEV, "-" if blkid finds none, "?"
+# if it can't be read (no device node: an inactive volume, or a thin pool).
+lv_type() {
+    local type rc
+    [ -b "$1" ] || { echo '?'; return 0; }
+    type=$(blkid -p -s TYPE -o value "$1" 2>/dev/null)
+    rc=$?
+    case $rc in
+    0) echo "${type:--}" ;;
+    2) echo - ;; # nothing found
+    *) echo '?' ;;
+    esac
+}
+
 # write_lv_types VG FILE: blkid's TYPE of each visible logical volume of VG,
-# "<name>\t<type>" per line, "-" for none (no file system blkid knows, or no
-# device node, as for a thin pool). Ground truth of the TskAuto walk record
-# check (#78).
+# "<name>\t<type>" per line (lv_type). Ground truth of the TskAuto walk
+# record check (#78).
 write_lv_types() {
     local vg=$1 file=$2 lv type names
     names=$(lvs --noheadings -o lv_name "$vg") || die "lvs $vg failed"
     : >"$file" || die "cannot write $file"
     for lv in $names; do
-        type=$(blkid -p -s TYPE -o value "/dev/$vg/$lv" 2>/dev/null) || type=
-        printf '%s\t%s\n' "$lv" "${type:--}" >>"$file"
+        type=$(lv_type "/dev/$vg/$lv")
+        printf '%s\t%s\n' "$lv" "$type" >>"$file"
     done
 }
 

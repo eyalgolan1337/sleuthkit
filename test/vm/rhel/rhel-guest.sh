@@ -4,6 +4,7 @@
 # test/vm/rhel/collect-rhel.sh, which runs one command per SSH call. Written for the
 # guest's bash 4.2 and RHEL 7's tools.
 #
+#   rhel-guest.sh release                 the release and the lvm2 version
 #   rhel-guest.sh check-mount MNT VG LV   MNT is mounted from VG/LV
 #   rhel-guest.sh corpus MNT SIZE OUT     the Test corpus afresh in MNT/corpus (no churn);
 #                                         its record on standard output
@@ -26,6 +27,11 @@ BIN=$HERE/bin
 die() {
     echo "rhel-guest.sh: $*" >&2
     exit 1
+}
+
+cmd_release() {
+    cat /etc/redhat-release || die "no /etc/redhat-release"
+    lvm version | head -n1
 }
 
 cmd_check_mount() {
@@ -64,6 +70,20 @@ cmd_vg_of() {
     echo "$vg"
 }
 
+# lv_type DEV: blkid's TYPE of the volume DEV, "-" if blkid finds none, "?"
+# if it can't be read (no device node: an inactive volume, or a thin pool).
+lv_type() {
+    local type rc
+    [ -b "$1" ] || { echo '?'; return 0; }
+    type=$(blkid -p -s TYPE -o value "$1" 2>/dev/null)
+    rc=$?
+    case $rc in
+    0) echo "${type:--}" ;;
+    2) echo - ;; # nothing found
+    *) echo '?' ;;
+    esac
+}
+
 cmd_lvm() {
     local vg=$1 dir=$2 prefix=$3 names lv type
     mkdir -p "$dir" || die "cannot create $dir"
@@ -72,8 +92,8 @@ cmd_lvm() {
     names=$(lvs --noheadings -o lv_name "$vg") || die "lvs $vg failed"
     : >"$dir/$prefix-lv-types.txt" || die "cannot write $dir/$prefix-lv-types.txt"
     for lv in $names; do
-        type=$(blkid -p -s TYPE -o value "/dev/$vg/$lv" 2>/dev/null) || type=
-        printf '%s\t%s\n' "$lv" "${type:--}" >>"$dir/$prefix-lv-types.txt"
+        type=$(lv_type "/dev/$vg/$lv")
+        printf '%s\t%s\n' "$lv" "$type" >>"$dir/$prefix-lv-types.txt"
     done
     echo "== vgcfgbackup $vg"
     cat "$dir/$prefix-vgcfgbackup.txt"
@@ -105,6 +125,7 @@ cmd_pool_volume() {
 command=$1
 shift
 case $command in
+release) [ $# -eq 0 ] || die "usage: release"; cmd_release ;;
 check-mount) [ $# -eq 3 ] || die "usage: check-mount MNT VG LV"; cmd_check_mount "$@" ;;
 corpus) [ $# -eq 3 ] || die "usage: corpus MNT SIZE OUT"; cmd_corpus "$@" ;;
 capture) [ $# -eq 2 ] || die "usage: capture MNT OUT"; cmd_capture "$@" ;;

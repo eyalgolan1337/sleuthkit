@@ -3,7 +3,8 @@
 
     pstat_check.py compare VGCFGBACKUP PSTAT-OUT   # exit 1 if they differ
     pstat_check.py compare-volumes VGCFGBACKUP LIST  # the pool volume flags check (#70)
-    pstat_check.py compare-walk VGCFGBACKUP LV-TYPES RECORD  # the TskAuto walk record check (#78)
+    pstat_check.py compare-walk VGCFGBACKUP LV-TYPES RECORD [--pool-offset BYTES]
+                                                     # the TskAuto walk record check (#78)
     pstat_check.py self-test
 
 Compares what pstat printed for a physical volume of an LVM volume group
@@ -34,11 +35,13 @@ volume is a member).
 
 `compare-walk` compares the record of a whole TskAuto walk (tsk-harness
 --auto --walk-record) with the metadata and blkid's type of each visible
-volume (LV-TYPES: "<name>\t<type or ->" lines): every visible volume
+volume (LV-TYPES: "<name>\t<type>" lines, "-" for no type, "?" if blkid
+could not read the volume): every visible volume
 offered under its name, and walked as its type with no error when it is
 openable and holds a file system libtsk detects (XFS, ext2/3/4), otherwise
 not walked with exactly one error; hidden volumes neither offered, walked
-nor reported; exactly one pool, and no error outside its volumes.
+nor reported; exactly one pool (at BYTES, with --pool-offset), and no
+error outside its volumes.
 
 All print one line per finding: "OK   <text>" or "FAIL <text>".
 """
@@ -310,15 +313,17 @@ def read_walk(text):
     return pools, offered, fss, errors, fs_out, err_out
 
 
-def compare_walk(backup_text, types_text, record_text):
+def compare_walk(backup_text, types_text, record_text, pool_offset=None):
     """The findings, as (ok, text): the record of a whole TskAuto walk
     against the volume group's metadata and blkid's type of each visible
     volume. Every visible volume must be offered to the walk under its
     name; if it is openable and holds a file system libtsk detects, walked
     once as that type with no error, otherwise not walked with exactly one
     error. A hidden volume is neither offered nor walked nor has an error.
-    The walk opens exactly one pool, and registers no error outside its
-    volumes."""
+    The walk opens exactly one pool (at byte pool_offset, if given: 0 for a
+    physical volume on the whole disk), and registers no error outside its
+    volumes. A visible openable volume blkid could not read ("?") makes
+    Ground truth incomplete."""
     try:
         _, _, lvs = read_metadata(backup_text)
         types = read_types(types_text)
@@ -327,7 +332,11 @@ def compare_walk(backup_text, types_text, record_text):
             visible, openable = expected_flags(lv)
             if visible == 'visible' and lv['name'] not in types:
                 raise Malformed('no blkid type for the visible volume %s' % lv['name'])
-            want.append((i + 1, lv['name'], visible, openable, types.get(lv['name'], '-')))
+            fstype = types.get(lv['name'], '-')
+            if visible == 'visible' and openable == 'openable' and fstype == '?':
+                return [(False, 'Ground truth (vgcfgbackup, lv-types) is incomplete: '
+                         'blkid could not read the openable volume %s' % lv['name'])]
+            want.append((i + 1, lv['name'], visible, openable, fstype))
     except Malformed as e:
         return [(False, 'Ground truth (vgcfgbackup, lv-types) is malformed: %s' % e)]
     try:
@@ -336,7 +345,9 @@ def compare_walk(backup_text, types_text, record_text):
         return [(False, 'the walk record: %s' % e)]
 
     out = []
-    if len(pools) == 1:
+    if len(pools) == 1 and pool_offset is not None and pools[0] != pool_offset:
+        out.append((False, 'the walk opened its pool at byte %s, not at byte %s' % (pools[0], pool_offset)))
+    elif len(pools) == 1:
         out.append((True, 'the walk opened one pool, at byte %s' % pools[0]))
     else:
         out.append((False, 'the walk opened %s' % ('no pool' if not pools else '%d pools' % len(pools))))
@@ -666,6 +677,16 @@ def self_test():
     check('walk: the harness\'s !error Manifest',
           'the walk record' in walk_fails('#tsk-manifest v1\n!error\timg-open\tx\n')[0])
     check('walk: a malformed line', len(walk_fails(WALK_RECORD + 'fs\t1\n')) == 1)
+    check('walk: a pool at the expected offset (a physical volume on the whole disk)',
+          [t for ok, t in compare_walk(WALK_BACKUP, WALK_TYPES, WALK_RECORD, '1048576') if not ok] == [])
+    check('walk: a pool elsewhere than expected',
+          [t for ok, t in compare_walk(WALK_BACKUP, WALK_TYPES, WALK_RECORD, '0') if not ok] ==
+          ['the walk opened its pool at byte 1048576, not at byte 0'])
+    check('walk: blkid could not read an openable visible volume',
+          walk_fails(WALK_RECORD, types='xfs\t?\npool\t-\nswap\tswap\n') ==
+          ['Ground truth (vgcfgbackup, lv-types) is incomplete: blkid could not read the openable volume xfs'])
+    check('walk: blkid could not read a volume that is not openable (the thin pool)',
+          walk_fails(WALK_RECORD, types='xfs\txfs\npool\t?\nswap\tswap\n') == [])
     check('walk: a visible volume with no blkid type is malformed Ground truth',
           'Ground truth' in walk_fails(WALK_RECORD, types='xfs\txfs\npool\t-\n')[0])
     for name in failed:
@@ -681,8 +702,13 @@ def main(argv):
         return self_test()
     commands = {'compare': compare, 'compare-volumes': compare_volumes,
                 'compare-walk': compare_walk}
-    nargs = 4 if argv and argv[0] == 'compare-walk' else 3
-    if len(argv) != nargs or argv[0] not in commands:
+    # The number of files each command reads.
+    files = {'compare': 2, 'compare-volumes': 2, 'compare-walk': 3}
+    extra = []
+    if argv[:1] == ['compare-walk'] and len(argv) == 6 and argv[4] == '--pool-offset':
+        extra = [argv[5]]
+        argv = argv[:4]
+    if not argv or argv[0] not in commands or len(argv) != files[argv[0]] + 1:
         sys.stderr.write(__doc__)
         return 2
     texts = []
@@ -690,7 +716,7 @@ def main(argv):
         with open(path) as f:
             texts.append(f.read())
     rc = 0
-    for ok, text in commands[argv[0]](*texts):
+    for ok, text in commands[argv[0]](*(texts + extra)):
         print('%s %s' % ('OK  ' if ok else 'FAIL', text))
         rc = rc or (0 if ok else 1)
     return rc
