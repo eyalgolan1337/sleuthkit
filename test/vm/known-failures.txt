@@ -17,7 +17,9 @@
 # sda5 /data-compat, sda6 /control, the Control file system), and for the
 # LVM volumes of the second disk their device-mapper names (tskvg-xfs
 # /lvm/xfs, tskvg-control /lvm/control, tskvg-segmented /lvm/segmented,
-# tskvg-spanning /lvm/spanning, tskvg-striped /lvm/striped).
+# tskvg-spanning /lvm/spanning, tskvg-striped /lvm/striped), and on the RHEL
+# VM (#78) the volume on its whole-disk physical volume (tskwhole-data /data,
+# check auto-host only).
 
 # The Test corpus on the Control file system (ext4): libtsk ext4 defects it
 # exposes (#19). The same on both sides.
@@ -239,3 +241,7 @@ auto-host          tskvg-spanning    /corpus/dirs/btree/p%06                    
 auto-host          tskvg-spanning    /corpus/dirs/btree/v%01                      extra   phantom name from an htree dx_node block parsed as dirents (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/v%01                      duplicate two phantom names of the same bytes (#32)
 auto-host          tskvg-spanning    /corpus/dirs/btree/y                         extra   phantom name from an htree dx_node block parsed as dirents (#32)
+
+# The RHEL VM (#78): the TskAuto walk of its whole-disk physical volume.
+# RHEL 7's kernel (3.10) has no statx, so its Ground truth has no crtime.
+auto-host          tskwhole-data     *                                            crtime  Ground truth has no crtime: RHEL 7's kernel (3.10) has no statx; libtsk reads XFS v5's (#78)

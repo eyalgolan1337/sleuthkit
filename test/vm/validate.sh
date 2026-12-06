@@ -6,7 +6,7 @@
 #
 # On the host, it first collects the Validation VM's results for gates 3 and 4
 # (the static guest build and the Host-side run's harness in the devcontainer,
-# then test/vm/collect-vm.sh), then
+# then test/vm/collect-vm.sh, then the RHEL VM's with test/vm/rhel/collect-rhel.sh), then
 # runs every gate in the devcontainer. Every gate runs even if an earlier one
 # fails. The report goes to build/validate/<UTC time>/report.md
 # (build/validate/latest/report.md) and is printed at the end. Exit status: 0 if no gate failed, 1 if a gate failed,
@@ -177,6 +177,13 @@ host_collect_vm() {
     # devcontainer (in a git worktree, the main checkout's).
     TSK_VALIDATE_WORKSPACE=$WORKSPACE "$VALIDATE_DIR/collect-vm.sh" "$RUN_DIR" "${keep[@]}" \
         >"$RUN_DIR/logs/vm-collect.log" 2>&1
+    rc=$?
+    ((rc == 130)) && host_interrupted
+    # The RHEL VM (#78), after the Validation VM has stopped (unless
+    # --keep-running): its disks are read with it off.
+    echo "Collecting the RHEL VM's results for gate 3 (log: build/validate/$RUN_NAME/logs/vm-rhel-collect.log)" >&2
+    TSK_VALIDATE_WORKSPACE=$WORKSPACE "$VALIDATE_DIR/rhel/collect-rhel.sh" "$RUN_DIR" \
+        >"$RUN_DIR/logs/vm-rhel-collect.log" 2>&1
     rc=$?
     ((rc == 130)) && host_interrupted
     trap - INT TERM

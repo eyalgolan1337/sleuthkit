@@ -12,12 +12,15 @@
 # the Host side. PARTITION is the physical volume: the Nth allocated
 # partition mmls lists, as for run-tools.sh. MEMBERS are the physical
 # volumes of the pool volume flags check, comma-separated partition numbers
-# (1,2), listed with tsk-harness --list-pool-volumes (also from PATH).
+# (1,2), listed with tsk-harness --list-pool-volumes (also from PATH); with
+# them, the harness also walks the whole IMAGE with TskAuto and writes the
+# walk's record for the TskAuto walk record check (#78).
 # Nothing is written to IMAGE.
 #
 # Results in the directory OUT: pstat.out, pstat.err and pstat.status
 # (pstat's exit status); with MEMBERS, pool-volumes.out, pool-volumes.err
-# and pool-volumes.status (the harness's). test/vm/lib/pstat_check.py
+# and pool-volumes.status (the harness's), and walk.out, walk.err and
+# walk.status (tsk-harness --auto --walk-record). test/vm/lib/pstat_check.py
 # compares them with the volume group's metadata as the guest's LVM tools
 # print it.
 #
@@ -62,5 +65,9 @@ if [[ -n $members ]]; then
     st=$?
     echo "$st" >"$out/pool-volumes.status"
     echo "tsk-harness --list-pool-volumes ${where[*]}: exit $st, $(grep -c '' "$out/pool-volumes.out") lines"
+    tsk-harness --auto --walk-record "$image" >"$out/walk.out" 2>"$out/walk.err"
+    st=$?
+    echo "$st" >"$out/walk.status"
+    echo "tsk-harness --auto --walk-record: exit $st, $(grep -c '' "$out/walk.out") lines"
 fi
 exit 0

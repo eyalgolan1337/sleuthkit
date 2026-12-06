@@ -63,6 +63,7 @@ class HarnessArgsTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(pool_volume_of_offsets);
     CPPUNIT_TEST(auto_walk);
     CPPUNIT_TEST(list_pool_volumes);
+    CPPUNIT_TEST(walk_record);
     CPPUNIT_TEST(help);
     CPPUNIT_TEST(bad_usage);
     CPPUNIT_TEST_SUITE_END();
@@ -192,6 +193,31 @@ class HarnessArgsTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(fails({"--list-pool-volumes", "--auto", "pv.img"}));
         CPPUNIT_ASSERT(fails(
             {"--list-pool-volumes", "--auto", "--pool-volume", "1", "pv.img"}));
+    }
+
+    // The record of a whole TskAuto walk (#78): the whole image, no pool
+    // volume, no place, not with the volume list.
+    void walk_record()
+    {
+        HarnessOptions o;
+        bool help = false;
+        std::string error;
+        CPPUNIT_ASSERT(!o.walk_record);
+        CPPUNIT_ASSERT(parse_harness_args(
+            {"--auto", "--walk-record", "-o", "r.txt", "d.vmdk"}, o, help,
+            error));
+        CPPUNIT_ASSERT(o.auto_walk && o.walk_record);
+        CPPUNIT_ASSERT_EQUAL(uint64_t(0), o.pool_volume);
+        CPPUNIT_ASSERT_EQUAL(std::string("r.txt"), o.output);
+        CPPUNIT_ASSERT(fails({"--walk-record", "d.img"})); // needs --auto
+        CPPUNIT_ASSERT(
+            fails({"--auto", "--walk-record", "--pool-volume", "1", "d.img"}));
+        CPPUNIT_ASSERT(
+            fails({"--auto", "--walk-record", "--partition", "1", "d.img"}));
+        CPPUNIT_ASSERT(
+            fails({"--auto", "--walk-record", "--offset", "0", "d.img"}));
+        CPPUNIT_ASSERT(
+            fails({"--auto", "--walk-record", "--list-pool-volumes", "d"}));
     }
 
     void split_image_segments()
@@ -668,6 +694,117 @@ class HarnessWalkTest : public CppUnit::TestFixture {
     }
 };
 CPPUNIT_TEST_SUITE_REGISTRATION(HarnessWalkTest);
+
+// The record of a whole TskAuto walk (--auto --walk-record, #78), on the
+// committed LVM Fixture images (test/vm/fixtures/lvm/, unpacked here; the
+// self-test runs from the repository root).
+class HarnessWalkRecordTest : public CppUnit::TestFixture {
+    CPPUNIT_TEST_SUITE(HarnessWalkRecordTest);
+    CPPUNIT_TEST(hidden_volumes_are_not_offered_unsupported_are_one_error);
+    CPPUNIT_TEST(whole_disk_physical_volume_walks_every_volume);
+    CPPUNIT_TEST_SUITE_END();
+
+    std::string m_dir;
+
+    // The Fixture image NAME.img, unpacked into the test's directory.
+    std::string fixture(const std::string &name)
+    {
+        const std::string img = m_dir + "/" + name + ".img";
+        sh("xz -dc test/vm/fixtures/lvm/" + name + ".img.xz >'" + img + "'");
+        return img;
+    }
+
+    // The record's lines, each split at tabs; an error line's text is
+    // checked to be there, then left out.
+    static std::vector<std::vector<std::string>> lines_of(
+        const std::string &text)
+    {
+        std::vector<std::vector<std::string>> out;
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line)) {
+            std::vector<std::string> f;
+            size_t start = 0;
+            for (;;) {
+                const size_t tab = line.find('\t', start);
+                f.push_back(line.substr(start, tab - start));
+                if (tab == std::string::npos) {
+                    break;
+                }
+                start = tab + 1;
+            }
+            if (f[0] == "error") {
+                CPPUNIT_ASSERT_EQUAL_MESSAGE(line, size_t(3), f.size());
+                CPPUNIT_ASSERT_MESSAGE(line, !f[2].empty());
+                f.pop_back();
+            }
+            out.push_back(f);
+        }
+        return out;
+    }
+
+    std::vector<std::vector<std::string>> record(
+        const std::string &image, int expectedExit)
+    {
+        HarnessOptions o;
+        o.images = {image};
+        o.auto_walk = true;
+        o.walk_record = true;
+        std::ostringstream out, err;
+        CPPUNIT_ASSERT_EQUAL_MESSAGE(
+            err.str(), expectedExit, run_harness(o, out, err));
+        return lines_of(out.str());
+    }
+
+  public:
+    void setUp() override
+    {
+        char tmpl[] = "/tmp/harness-record-XXXXXX";
+        CPPUNIT_ASSERT(mkdtemp(tmpl) != nullptr);
+        m_dir = tmpl;
+    }
+
+    void tearDown() override
+    {
+        nftw(m_dir.c_str(), remove_one, 16, FTW_DEPTH | FTW_PHYS);
+    }
+
+    // hidden (one physical volume on the whole image): data is walked as
+    // ext4; the thin pool and the thin volume, visible but not openable,
+    // are offered and get one error each; the hidden lvol0_pmspare,
+    // pool_tmeta and pool_tdata are not offered at all.
+    void hidden_volumes_are_not_offered_unsupported_are_one_error()
+    {
+        const std::vector<std::vector<std::string>> expected = {
+            {"#tsk-auto-walk v1"},
+            {"pool", "0"},
+            {"volume", "1", "data", "visible"},
+            {"fs", "1", "ext4"},
+            {"volume", "2", "pool", "visible"},
+            {"error", "2"},
+            {"volume", "3", "thin", "visible"},
+            {"error", "3"},
+        };
+        CPPUNIT_ASSERT(expected == record(fixture("hidden"), HARNESS_OK));
+    }
+
+    // single: a physical volume on the whole image, no volume system; both
+    // volumes walked, each with its own file system type, no error. The
+    // record replaces the Manifest: no Manifest line in it.
+    void whole_disk_physical_volume_walks_every_volume()
+    {
+        const std::vector<std::vector<std::string>> expected = {
+            {"#tsk-auto-walk v1"},
+            {"pool", "0"},
+            {"volume", "1", "xfs", "visible"},
+            {"fs", "1", "xfs"},
+            {"volume", "2", "ext4", "visible"},
+            {"fs", "2", "ext4"},
+        };
+        CPPUNIT_ASSERT(expected == record(fixture("single"), HARNESS_OK));
+    }
+};
+CPPUNIT_TEST_SUITE_REGISTRATION(HarnessWalkRecordTest);
 
 int
 main()

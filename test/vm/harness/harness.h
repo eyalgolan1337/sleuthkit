@@ -39,10 +39,24 @@ struct HarnessOptions {
     // above instead of a Manifest (#70): see write_pool_volumes. Excludes
     // pool_volume and auto_walk.
     bool list_pool_volumes = false;
+    // With auto_walk, write the record of the whole walk instead of a
+    // Manifest (#78): see AUTO_WALK_HEADER. Excludes pool_volume,
+    // partitions, offsets and list_pool_volumes.
+    bool walk_record = false;
 };
 
 // The first line of a pool volume list (--list-pool-volumes).
 extern const char POOL_VOLUMES_HEADER[];
+
+// The first line of a TskAuto walk record (--auto --walk-record, #78). Then
+// one line per event of the walk, in its order, tab-separated:
+//   pool    <byte offset of the pool>          TskAuto opened a pool
+//   volume  <-B number> <name> visible|hidden  it offered a pool volume
+//   fs      <-B number>|- <type name>          it walked a file system, in
+//                                              that pool volume or none
+//   error   <-B number>|- <text>               it registered an error
+// A field has no tab or line break and is "-" if it would be empty.
+extern const char AUTO_WALK_HEADER[];
 
 // Exit status of tsk-harness.
 enum HarnessExit {
