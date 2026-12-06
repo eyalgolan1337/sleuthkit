@@ -256,12 +256,14 @@ gate3_tool() {
 # of a check of the volume group against the metadata the guest's LVM tools
 # wrote (vgcfgbackup; collect-vm.sh pstat_check, run-pstat.sh): TOOL ran on
 # WHERE of /dev/sdb or of the LVM disk's .vmdk, its output in BASE.out,
-# BASE.err and BASE.status, compared by lib/pstat_check.py COMMAND. With
-# WARN-STDERR, output on standard error is a warning.
+# BASE.err and BASE.status, compared by lib/pstat_check.py COMMAND (with
+# compare-walk, also against the guest's lv-types.txt). With WARN-STDERR,
+# output on standard error is a warning.
 gate3_vgcfgbackup_check() {
     local side=$1 where=$2 base=$3 tool=$4 command=$5 warn_stderr=${6:-}
     local gdir=$RUN_DIR/vm/pstat/guest dir=$RUN_DIR/vm/pstat/$1 name rc secs line ok=1
-    local what="$LVM_VG, $where of /dev/$LVM_DISK" status
+    local what="$LVM_VG, $where of /dev/$LVM_DISK" status types=()
+    [[ $command == compare-walk ]] && types=("$gdir/lv-types.txt")
     vm_require_collected || return 1
     if [[ ! -s $gdir/steps.tsv || ! -s $dir/steps.tsv ]]; then
         item_fail "$what: not checked: the collection of the VM's results stopped before it (see the Validation VM check)"
@@ -294,7 +296,7 @@ gate3_vgcfgbackup_check() {
     elif [[ -n $warn_stderr && -s $dir/$base.err ]]; then
         item_warn "$what: $tool wrote to standard error: $(head -n1 "$dir/$base.err")"
     fi
-    echo "== comparison with vgcfgbackup"
+    echo "== comparison with vgcfgbackup${types:+ and lv-types.txt}"
     while IFS= read -r line; do
         echo "$line"
         case $line in
@@ -302,7 +304,7 @@ gate3_vgcfgbackup_check() {
         'FAIL '*) item_fail "$what: ${line#FAIL }"; ok= ;;
         *) item_fail "$what: pstat_check.py: $line"; ok= ;;
         esac
-    done < <("$VALIDATE_LIB/pstat_check.py" "$command" "$gdir/vgcfgbackup.txt" "$dir/$base.out" 2>&1)
+    done < <("$VALIDATE_LIB/pstat_check.py" "$command" "$gdir/vgcfgbackup.txt" "${types[@]}" "$dir/$base.out" 2>&1)
     [[ -n $ok ]]
 }
 
@@ -324,6 +326,17 @@ gate3_pstat() {
 gate3_pool_volumes() {
     gate3_vgcfgbackup_check "$1" "partitions $LVM_POOL_MEMBERS" pool-volumes \
         "tsk-harness --list-pool-volumes" compare-volumes
+}
+
+# The TskAuto walk record check (#78) of one side: the record of a TskAuto
+# walk of the whole LVM disk (tsk-harness --auto --walk-record, run by
+# run-pstat.sh with the pool volume flags) against vgcfgbackup and blkid's
+# type of each visible volume (lib/pstat_check.py compare-walk): every
+# visible volume walked as its type or reported as exactly one error, the
+# hidden ones neither, one pool, no error outside its volumes. The harness's
+# standard error has TskAuto's errors, which the record holds too.
+gate3_walk() {
+    gate3_vgcfgbackup_check "$1" "whole disk" walk "tsk-harness --auto --walk-record" compare-walk
 }
 
 # The VM cross-check of the LVM Fixture images (#65): what the guest's real
@@ -377,6 +390,91 @@ gate3_lvm_fixtures() {
     [[ -n $ok ]]
 }
 
+# --- The RHEL VM (#78; test/vm/rhel/collect-rhel.sh, results in vm-rhel/) ---
+
+# The RHEL VM's collection: the VM, its release, the guest's steps (the
+# Test corpus on /data, Ground truth, both volume groups' metadata).
+gate3_rhel_vm() {
+    local dir=$RUN_DIR/vm-rhel state reason line name rc secs ok=1
+    if [[ ! -f $dir/status ]]; then
+        item_fail "no results from the RHEL VM: the host collects them before the gates (test/vm/rhel/collect-rhel.sh). Run test/vm/validate.sh on the host."
+        return 1
+    fi
+    cat "$RUN_DIR/logs/vm-rhel-collect.log" 2>/dev/null
+    [[ -f $dir/vm.txt ]] && while IFS= read -r line; do item_note "VM: $line"; done <"$dir/vm.txt"
+    [[ -f $dir/release.txt ]] && while IFS= read -r line; do item_note "guest: $line"; done <"$dir/release.txt"
+    [[ -f $dir/host.txt ]] && while IFS= read -r line; do item_note "Host side: $line"; done <"$dir/host.txt"
+    if [[ -f $dir/guest/steps.tsv ]]; then
+        echo "== guest steps (name, exit status, seconds)"
+        cat "$dir/guest/steps.tsv"
+        while IFS=$'\t' read -r name rc secs; do
+            echo "== $name.log"
+            cat "$dir/guest/$name.log"
+            case $name:$rc in
+            corpus:*) gate3_corpus_record "$RHEL_MOUNT" "$RHEL_PARTITION" "$dir/guest/$name.log" "$rc" || ok= ;;
+            *:0) ;;
+            capture:1) item_fail "$RHEL_MOUNT ($RHEL_PARTITION): Ground truth is incomplete (capture-ground-truth exit 1): $(head -n1 "$dir/guest/$name.log")"; ok= ;;
+            *) item_fail "step $name failed (exit $rc): $(tail -n1 "$dir/guest/$name.log")"; ok= ;;
+            esac
+        done <"$dir/guest/steps.tsv"
+    fi
+    IFS=$'\t' read -r state reason <"$dir/status"
+    if [[ $state != ok ]]; then
+        item_fail "collecting the RHEL VM's results failed: $reason (log: logs/vm-rhel-collect.log)"
+        return 1
+    fi
+    [[ -s $dir/sda-vg ]] && item_note "sda: the installer's volume group is $(<"$dir/sda-vg")"
+    [[ -n $ok ]]
+}
+
+# The RHEL VM's TskAuto walk check: the harness's TskAuto walk of the whole
+# sdb .vmdk (the whole-disk physical volume), for /data's pool volume,
+# compared with the Ground truth captured before the VM was shut down.
+gate3_rhel_auto() {
+    local dir=$RUN_DIR/vm-rhel/auto-host gt=$RUN_DIR/vm-rhel/guest/ground-truth.manifest
+    local what="$RHEL_MOUNT ($RHEL_PARTITION)"
+    if [[ ! -f $dir/steps.tsv ]]; then
+        item_fail "$what was not walked: the collection stopped before it, or the pool volume number is unknown (see the RHEL VM check)"
+        return 1
+    fi
+    item_note "$what: read as pool volume $(<"$RUN_DIR/vm-rhel/pool-volume") (-B) of the volume group on the whole sdb"
+    vm_host_run "$dir" "$what, TskAuto walk" || return 1
+    if [[ ! -s $gt || ! -s $dir/host.manifest ]]; then
+        item_fail "$what: no Manifest to compare (Ground truth or the TskAuto walk is missing)"
+        return 1
+    fi
+    gate3_compare "$gt" "$dir/host.manifest" auto-host "$RHEL_PARTITION" "$dir/compare.txt"
+}
+
+# The RHEL VM's TskAuto walk record check of one disk: the record of a
+# TskAuto walk of the whole .vmdk against that disk's volume group metadata
+# and blkid's types (lib/pstat_check.py compare-walk), as gate3_walk.
+gate3_rhel_walk() {
+    local disk=$1 dir=$RUN_DIR/vm-rhel/walk-$1 g=$RUN_DIR/vm-rhel/guest line ok=1
+    if [[ ! -f $dir/steps.tsv ]]; then
+        item_fail "the whole $disk was not walked: the collection stopped before it (see the RHEL VM check)"
+        return 1
+    fi
+    vm_host_run "$dir" "whole $disk, TskAuto walk record" || return 1
+    if [[ ! -s $g/$disk-vgcfgbackup.txt || ! -f $g/$disk-lv-types.txt ]]; then
+        item_fail "no Ground truth for $disk (see the RHEL VM check, step lvm-$disk)"
+        return 1
+    fi
+    echo "== walk record"
+    cat "$dir/walk.out"
+    echo "== comparison with vgcfgbackup and lv-types"
+    while IFS= read -r line; do
+        echo "$line"
+        case $line in
+        'OK   '*) item_note "${line#OK   }" ;;
+        'FAIL '*) item_fail "${line#FAIL }"; ok= ;;
+        *) item_fail "pstat_check.py: $line"; ok= ;;
+        esac
+    done < <("$VALIDATE_LIB/pstat_check.py" compare-walk "$g/$disk-vgcfgbackup.txt" \
+        "$g/$disk-lv-types.txt" "$dir/walk.out" 2>&1)
+    [[ -n $ok ]]
+}
+
 gate_3() {
     gate_begin 3 "Strict checks"
     run_check vm "Validation VM and the static guest tools" gate3_vm
@@ -413,6 +511,18 @@ gate_3() {
         gate3_pool_volumes guest
     run_check pool-volumes-host "Pool volume flags, Host side: $LVM_VG (partitions $LVM_POOL_MEMBERS of the LVM disk's .vmdk)" \
         gate3_pool_volumes host
+    run_check walk-guest "TskAuto walk record, Guest side: $LVM_VG, whole /dev/$LVM_DISK" \
+        gate3_walk guest
+    run_check walk-host "TskAuto walk record, Host side: $LVM_VG, whole LVM disk .vmdk" \
+        gate3_walk host
     run_check lvm-fixtures "LVM fixture images in real LVM (Validation VM)" gate3_lvm_fixtures
+    run_check rhel-vm "RHEL VM (stock RHEL 7.6 LVM install, whole-disk physical volume)" gate3_rhel_vm
+    run_check "auto-host-$RHEL_PARTITION" "TskAuto walk, Host side: $RHEL_MOUNT ($RHEL_PARTITION), whole sdb .vmdk of the RHEL VM" \
+        gate3_rhel_auto
+    local disk
+    for disk in "${RHEL_DISKS[@]}"; do
+        run_check "rhel-walk-$disk" "TskAuto walk record, Host side: whole $disk .vmdk of the RHEL VM" \
+            gate3_rhel_walk "$disk"
+    done
     gate_end
 }

@@ -22,6 +22,7 @@ const char USAGE[] =
     "Usage: tsk-harness [--partition N... | --offset BYTES...]\n"
     "                   [--pool-volume N] [-o FILE] IMAGE...\n"
     "       tsk-harness --auto --pool-volume N [-o FILE] IMAGE...\n"
+    "       tsk-harness --auto --walk-record [-o FILE] IMAGE...\n"
     "       tsk-harness --list-pool-volumes [--partition N... | --offset "
     "BYTES...]\n"
     "                   [-o FILE] IMAGE...\n"
@@ -46,6 +47,9 @@ const char USAGE[] =
     "  --auto          walk the whole image with TskAuto (volume systems,\n"
     "                  pools and their volumes) and write the file system\n"
     "                  it finds in pool volume N (--pool-volume)\n"
+    "  --walk-record   with --auto, write the record of the whole walk\n"
+    "                  instead: each pool, pool volume offered, file system\n"
+    "                  walked and error registered, in order\n"
     "  --list-pool-volumes  write the volume list of the pool whose members\n"
     "                  start there instead of a Manifest: per volume, its\n"
     "                  -B number, name, visible|hidden, openable|not-openable\n"
@@ -299,12 +303,17 @@ whole_run_error(std::ostream &out, std::ostream &err, const std::string &code,
 // volume, pool and pool volume through and collects the entries of the file
 // system it finds in one pool volume (pool volume block N). Errors TskAuto
 // registers go to standard error; those registered while it walks that file
-// system make the run incomplete.
+// system make the run incomplete. With a record stream (--walk-record, #78)
+// it also writes the record of the whole walk there (AUTO_WALK_HEADER).
 class AutoWalker : public TskAuto {
   public:
-    AutoWalker(TSK_DADDR_T block, std::ostream &err)
-        : m_block(block), m_err(err)
+    AutoWalker(
+        TSK_DADDR_T block, std::ostream &err, std::ostream *record = nullptr)
+        : m_block(block), m_err(err), m_record(record)
     {
+        if (m_record != nullptr) {
+            *m_record << AUTO_WALK_HEADER << "\n";
+        }
         // Allocated names only, as the harness's own walk.
         setFileFilterFlags(TSK_FS_DIR_WALK_FLAG_ALLOC);
     }
@@ -315,9 +324,12 @@ class AutoWalker : public TskAuto {
         return TSK_FILTER_CONT;
     }
 
-    TSK_FILTER_ENUM filterPool(const TSK_POOL_INFO *) override
+    TSK_FILTER_ENUM filterPool(const TSK_POOL_INFO *pool) override
     {
         leave_volume();
+        if (m_record != nullptr) {
+            *m_record << "pool\t" << pool->img_offset << "\n";
+        }
         return TSK_FILTER_CONT;
     }
 
@@ -325,11 +337,25 @@ class AutoWalker : public TskAuto {
     {
         leave_volume();
         m_in_volume = vol->block == m_block;
+        m_offered = vol->block;
+        if (m_record != nullptr) {
+            *m_record << "volume\t" << vol->block << "\t"
+                      << record_text(vol->desc != nullptr ? vol->desc : "")
+                      << "\t"
+                      << ((vol->flags & TSK_POOL_VOLUME_FLAG_HIDDEN)
+                                 ? "hidden"
+                                 : "visible")
+                      << "\n";
+        }
         return TSK_FILTER_CONT;
     }
 
     TSK_FILTER_ENUM filterFs(TSK_FS_INFO *fs) override
     {
+        if (m_record != nullptr) {
+            *m_record << "fs\t" << offered() << "\t"
+                      << record_text(tsk_fs_type_toname(fs->ftype)) << "\n";
+        }
         if (!m_in_volume) {
             return TSK_FILTER_CONT;
         }
@@ -390,6 +416,10 @@ class AutoWalker : public TskAuto {
         error_record rec = errors.back();
         const std::string text = errorRecordToString(rec);
         m_err << "tsk-harness: TskAuto: " << text << "\n";
+        if (m_record != nullptr) {
+            *m_record << "error\t" << offered() << "\t" << record_text(text)
+                      << "\n";
+        }
         if (m_in_fs) {
             ++m_problems;
         }
@@ -428,6 +458,24 @@ class AutoWalker : public TskAuto {
     {
         m_in_volume = false;
         m_in_fs = false;
+        m_offered = 0;
+    }
+
+    // The pool volume the walk is in, for the record: its block, or "-".
+    std::string offered() const
+    {
+        return m_offered != 0 ? std::to_string(m_offered) : "-";
+    }
+
+    // Text as one record field: no tab or line break, never empty.
+    static std::string record_text(std::string text)
+    {
+        for (char &c : text) {
+            if (c == '\t' || c == '\n' || c == '\r') {
+                c = ' ';
+            }
+        }
+        return text.empty() ? "-" : text;
     }
 
     void problem(const std::string &path, const std::string &what)
@@ -438,6 +486,8 @@ class AutoWalker : public TskAuto {
 
     TSK_DADDR_T m_block;
     std::ostream &m_err;
+    std::ostream *m_record;    // the walk record, or none
+    TSK_DADDR_T m_offered = 0; // the pool volume the walk is in, 0: none
     bool m_in_volume = false; // in pool volume m_block
     bool m_in_fs = false;     // walking its file system
     unsigned m_found = 0;     // file systems found in pool volume m_block
@@ -451,6 +501,15 @@ int
 run_auto(TSK_IMG_INFO *img, const HarnessOptions &opts, std::ostream &out,
     std::ostream &err)
 {
+    if (opts.walk_record) {
+        err << "tsk-harness: TskAuto walk of the whole image, its record\n";
+        AutoWalker walker(0, err, &out);
+        if (walker.openImageHandle(img) != 0) {
+            return whole_run_error(out, err, "img-open", tsk_error_text());
+        }
+        walker.findFilesInImg();
+        return HARNESS_OK;
+    }
     err << "tsk-harness: TskAuto walk of the whole image, pool volume "
         << opts.pool_volume << "\n";
     AutoWalker walker(static_cast<TSK_DADDR_T>(opts.pool_volume), err);
@@ -481,6 +540,10 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
         }
         if (a == "--list-pool-volumes") {
             opts.list_pool_volumes = true;
+            continue;
+        }
+        if (a == "--walk-record") {
+            opts.walk_record = true;
             continue;
         }
         if (a == "-o" || a == "--offset" || a == "--partition" ||
@@ -540,11 +603,17 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
                 "a pool: --pool-volume is missing";
         return false;
     }
+    if (opts.walk_record &&
+        (!opts.auto_walk || opts.pool_volume != 0 || opts.list_pool_volumes)) {
+        error = "--walk-record needs --auto and excludes --pool-volume and "
+                "--list-pool-volumes";
+        return false;
+    }
     if (opts.auto_walk &&
-        (opts.pool_volume == 0 || !opts.offsets.empty() ||
-            !opts.partitions.empty())) {
-        error = "--auto needs --pool-volume and walks the whole image: no "
-                "--partition or --offset";
+        ((opts.pool_volume == 0 && !opts.walk_record) ||
+            !opts.offsets.empty() || !opts.partitions.empty())) {
+        error = "--auto needs --pool-volume or --walk-record and walks the "
+                "whole image: no --partition or --offset";
         return false;
     }
     if (opts.images.empty()) {
@@ -582,6 +651,7 @@ entry_from_meta(const std::string &path, const TSK_FS_META &meta)
 }
 
 const char POOL_VOLUMES_HEADER[] = "#tsk-pool-volumes v1";
+const char AUTO_WALK_HEADER[] = "#tsk-auto-walk v1";
 
 void
 write_pool_volumes(const TSK_POOL_INFO &pool, std::ostream &out)

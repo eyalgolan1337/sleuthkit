@@ -4,7 +4,9 @@
 # TSK_VM_DIR, outside the repository. Override TSK_VM_DIR to use another location.
 
 TSK_VM_SCRIPTS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) # this directory (test/vm)
-TSK_VM_NAME=tsk-xfs-alma9
+# The RHEL VM's scripts (test/vm/rhel/rhel-common.sh, #78) export TSK_VM_NAME, so
+# that vm.sh controls that VM instead; nothing else sets it.
+TSK_VM_NAME=${TSK_VM_NAME:-tsk-xfs-alma9}
 TSK_VM_DIR=${TSK_VM_DIR:-$HOME/vmware/$TSK_VM_NAME}
 TSK_VM_VMX=$TSK_VM_DIR/$TSK_VM_NAME.vmx
 TSK_VM_VMDK=$TSK_VM_DIR/$TSK_VM_NAME.vmdk

@@ -61,6 +61,16 @@ LVM_PSTAT_MEMBER=1
 # metadata says each volume must be.
 LVM_POOL_MEMBERS=1,2
 
+# The RHEL VM (#78; test/vm/rhel/): a stock RHEL 7.6 LVM install on sda and a
+# physical volume on the whole of sdb, read on the host with the VM off
+# (test/vm/rhel/collect-rhel.sh). Its TskAuto walk check of the logical
+# volume on sdb compares with Ground truth as the Strict checks do, check
+# name auto-host, partition RHEL_PARTITION (the volume's device-mapper name)
+# in the Known failure list. Its walk record checks cover both disks.
+RHEL_PARTITION=tskwhole-data
+RHEL_MOUNT=/data
+RHEL_DISKS=(sda sdb)
+
 # vm_is_lvm <partition>: true for an LVM volume.
 vm_is_lvm() { [[ -n ${LVM_MEMBERS[$1]:-} ]]; }
 
@@ -155,6 +165,7 @@ vm_comparisons() {
             pairs+=("best-effort-$side:$part")
         done
     done
+    pairs+=("auto-host:$RHEL_PARTITION")
     local IFS=,
     printf '%s\n' "${pairs[*]}"
 }

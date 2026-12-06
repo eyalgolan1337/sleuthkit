@@ -6,6 +6,7 @@
 #
 #   test/vm/host-run.sh [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --auto --pool-volume N OUT - IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh --auto --walk-record OUT - IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --tools GT-DIR [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --pstat [--members M,N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #
@@ -20,6 +21,8 @@
 # volume N (its --pool-volume, the fstools' -B). With --auto (#68), the
 # harness walks the whole IMAGE with TskAuto instead and writes the file
 # system it finds in pool volume N (tsk-harness --auto); PARTITION is -.
+# With --auto --walk-record (#78), OUT is the record of that whole walk
+# (tsk-harness --auto --walk-record) instead of a Manifest.
 #
 # Exit status: the harness's (0 complete, 1 incomplete, 2 error), 3 if
 # something was writable, 127 if the harness isn't built.
@@ -42,10 +45,14 @@ set -uo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HARNESS=$REPO/build/vm-tools/tsk-harness
 
-gt_dir= pool_volume= pstat= auto= pool_members=
+gt_dir= pool_volume= pstat= auto= pool_members= walk_record=
 if [[ ${1:-} == --auto ]]; then
     auto=1
     shift
+    if [[ ${1:-} == --walk-record ]]; then
+        walk_record=1
+        shift
+    fi
 elif [[ ${1:-} == --tools ]]; then
     gt_dir=${2:-}
     shift 2
@@ -62,7 +69,7 @@ if [[ ${1:-} == --pool-volume ]]; then
     shift 2
 fi
 if (($# < 3)); then
-    sed -n '2,40p' "$0" >&2
+    sed -n '2,43p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3
@@ -71,8 +78,11 @@ shift 3
 # none for --auto, which walks the whole image.
 where=()
 IFS=, read -r -a members <<<"$partition"
-if [[ -n $auto ]]; then
-    [[ -n $pool_volume ]] || { echo "host-run.sh: --auto needs --pool-volume" >&2; exit 2; }
+if [[ -n $walk_record ]]; then
+    [[ -z $pool_volume ]] || { echo "host-run.sh: --walk-record excludes --pool-volume" >&2; exit 2; }
+    where+=(--auto --walk-record)
+elif [[ -n $auto ]]; then
+    [[ -n $pool_volume ]] || { echo "host-run.sh: --auto needs --pool-volume or --walk-record" >&2; exit 2; }
     where+=(--auto)
 else
     for m in "${members[@]}"; do

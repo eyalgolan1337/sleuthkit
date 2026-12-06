@@ -558,8 +558,9 @@ pstat_check() {
     log "Pool volume list: pstat on partition $LVM_PSTAT_MEMBER of /dev/$LVM_DISK and of the LVM disk's .vmdk"
     gssh "$STEP_TIMEOUT" sh -c "rm -rf $gout && mkdir -p $gout" || return 0
     step "$dir" pstat "$LVM_VG" "/dev/$LVM_DISK" "$LVM_PSTAT_MEMBER" "$gout" "$LVM_POOL_MEMBERS"
-    for f in vgcfgbackup.txt pstat.out pstat.err pstat.status \
-        pool-volumes.out pool-volumes.err pool-volumes.status; do
+    for f in vgcfgbackup.txt lv-types.txt pstat.out pstat.err pstat.status \
+        pool-volumes.out pool-volumes.err pool-volumes.status \
+        walk.out walk.err walk.status; do
         fetch "$gout/$f" "$dir/$f" || rm -f "$dir/$f"
     done
 

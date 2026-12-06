@@ -26,7 +26,10 @@
 #                                              and pstat on partition PART of DEV (DIR/pstat.*);
 #                                              the pool volume flags check (#70): the volume
 #                                              list of the pool of partitions MEMBERS (1,2)
-#                                              (DIR/pool-volumes.*)
+#                                              (DIR/pool-volumes.*); the TskAuto walk record
+#                                              check (#78): blkid's type of each visible
+#                                              volume (DIR/lv-types.txt) and the walk's
+#                                              record (DIR/walk.*)
 #   tsk-validate.sh pool-volume VG LV          the -B number of LV (its position in VG's
 #                                              metadata, from 1), from vgcfgbackup
 #   tsk-validate.sh capture-tools MNT DEV DIR PATH...
@@ -316,12 +319,29 @@ cmd_pool_volume() {
 # the partitions MEMBERS (the pool volume flags check, #70). The metadata
 # doesn't change during a run, so nothing is frozen; DEV's buffer cache is
 # flushed first (#9).
+# write_lv_types VG FILE: blkid's TYPE of each visible logical volume of VG,
+# "<name>\t<type>" per line, "-" for none (no file system blkid knows, or no
+# device node, as for a thin pool). Ground truth of the TskAuto walk record
+# check (#78).
+write_lv_types() {
+    local vg=$1 file=$2 lv type names
+    names=$(lvs --noheadings -o lv_name "$vg") || die "lvs $vg failed"
+    : >"$file" || die "cannot write $file"
+    for lv in $names; do
+        type=$(blkid -p -s TYPE -o value "/dev/$vg/$lv" 2>/dev/null) || type=
+        printf '%s\t%s\n' "$lv" "${type:--}" >>"$file"
+    done
+}
+
 cmd_pstat() {
     local vg=$1 dev=$2 part=$3 dir=$4 members=${5:-}
     mkdir -p "$dir" || die "cannot create $dir"
     vgcfgbackup -q -f "$dir/vgcfgbackup.txt" "$vg" >/dev/null || die "vgcfgbackup $vg failed"
     echo "== vgcfgbackup $vg"
     cat "$dir/vgcfgbackup.txt"
+    write_lv_types "$vg" "$dir/lv-types.txt"
+    echo "== lv-types.txt (blkid)"
+    cat "$dir/lv-types.txt"
     blockdev --flushbufs "$dev" || die "blockdev --flushbufs $dev failed"
     echo "== run-pstat.sh $dev"
     PATH=$BIN:$PATH "$HERE/run-pstat.sh" "$dev" "$dir" "$part" ${members:+"$members"}

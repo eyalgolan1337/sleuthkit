@@ -1,0 +1,94 @@
+# Kickstart for the RHEL VM (#78): Red Hat Enterprise Linux 7.6, BIOS, a stock LVM
+# install on sda and a physical volume on the whole of sdb.
+#
+# test/vm/rhel/build-vm.sh renders this template, replacing the @...@ placeholders with
+# the generated root password hash and SSH public key, and puts the result as ks.cfg on
+# a small ISO labelled OEMDRV, which Anaconda loads without any boot option. Never commit
+# a rendered copy.
+#
+# sda (16 GiB): Anaconda's own automatic LVM layout, as a default RHEL install makes it
+# (autopart --type=lvm): an MBR label, sda1 /boot (XFS) and sda2 the physical volume of
+# one volume group (named by Anaconda) with the logical volumes root (XFS) and swap.
+#
+# sdb (1 GiB): one physical volume on the whole disk, no partition table, made in a
+# %post outside the chroot with the installer's LVM tools (lvm2 2.02.180):
+#   volume group tskwhole (4 MiB extents)
+#   data   160 extents   640 MiB   XFS   /data (noatime,nofail)   the Test corpus
+#   the rest of the volume group is left free.
+# The Test corpus on /data is made by the validate command.
+
+text
+cdrom
+eula --agreed
+lang en_US.UTF-8
+keyboard --vckeymap=us --xlayouts=us
+timezone Etc/UTC --isUtc
+network --device=link --bootproto=dhcp --onboot=on --activate --hostname=@VM_HOSTNAME@
+firewall --enabled --service=ssh
+selinux --enforcing
+firstboot --disable
+skipx
+rootpw --iscrypted @ROOTPW_HASH@
+services --enabled=sshd,vmtoolsd
+
+ignoredisk --only-use=sda
+zerombr
+clearpart --all --initlabel --drives=sda
+autopart --type=lvm
+bootloader --location=mbr --boot-drive=sda
+
+poweroff
+
+%packages
+@core
+open-vm-tools
+xfsprogs
+lvm2
+%end
+
+%addon com_redhat_kdump --disable
+%end
+
+%post --interpreter=/bin/bash --erroronfail --log=/root/ks-post.log
+set -euxo pipefail
+say() { echo "tsk-ks: $*" >/dev/ttyS0 || true; }
+say "post: root's SSH key"
+install -d -m 700 /root/.ssh
+echo "@SSH_PUBKEY@" >/root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+restorecon -R /root/.ssh
+say "post: SSH key done"
+%end
+
+# The whole-disk physical volume (sdb), outside the chroot, in the installer's
+# environment, where udev manages the device nodes LVM creates.
+%post --nochroot --interpreter=/bin/bash --erroronfail --log=/mnt/sysimage/root/ks-post-lvm.log
+set -euxo pipefail
+say() { echo "tsk-ks: $*" >/dev/ttyS0 || true; }
+sysroot=/mnt/sysimage
+step() {
+    local rc=0
+    say "post: lvm: $*"
+    timeout 600 "$@" </dev/null 2>/tmp/tsk-step.err || rc=$?
+    if ((rc != 0)); then
+        say "post: lvm: FAILED (exit $rc): $*"
+        cat /tmp/tsk-step.err >/dev/ttyS0 2>&1 || true
+        return "$rc"
+    fi
+}
+say "post: LVM on the whole of /dev/sdb"
+step wipefs -a /dev/sdb
+step pvcreate -y /dev/sdb
+step vgcreate -y -s 4M tskwhole /dev/sdb
+step lvcreate -y -n data -l 160 tskwhole
+step mkfs.xfs -f -L tsk-whole /dev/tskwhole/data
+uuid=$(blkid -p -s UUID -o value /dev/tskwhole/data)
+test -n "$uuid"
+mkdir -p "$sysroot/data"
+printf 'UUID=%s /data xfs defaults,noatime,nofail 0 0\n' "$uuid" >>"$sysroot/etc/fstab"
+pvs >/dev/ttyS0 2>&1 || true
+lvs -a -o lv_name,vg_name,lv_size,segtype,devices >/dev/ttyS0 2>&1 || true
+cat "$sysroot/etc/fstab" >/dev/ttyS0 || true
+step vgchange -an tskwhole
+say "post: done"
+%end

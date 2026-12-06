@@ -3,6 +3,7 @@
 
     pstat_check.py compare VGCFGBACKUP PSTAT-OUT   # exit 1 if they differ
     pstat_check.py compare-volumes VGCFGBACKUP LIST  # the pool volume flags check (#70)
+    pstat_check.py compare-walk VGCFGBACKUP LV-TYPES RECORD  # the TskAuto walk record check (#78)
     pstat_check.py self-test
 
 Compares what pstat printed for a physical volume of an LVM volume group
@@ -31,7 +32,15 @@ brief): hidden when its status has no VISIBLE, not openable when it has no
 segment or a segment of a type other than striped or linear (every physical
 volume is a member).
 
-Both print one line per finding: "OK   <text>" or "FAIL <text>".
+`compare-walk` compares the record of a whole TskAuto walk (tsk-harness
+--auto --walk-record) with the metadata and blkid's type of each visible
+volume (LV-TYPES: "<name>\t<type or ->" lines): every visible volume
+offered under its name, and walked as its type with no error when it is
+openable and holds a file system libtsk detects (XFS, ext2/3/4), otherwise
+not walked with exactly one error; hidden volumes neither offered, walked
+nor reported; exactly one pool, and no error outside its volumes.
+
+All print one line per finding: "OK   <text>" or "FAIL <text>".
 """
 
 import re
@@ -246,6 +255,154 @@ def compare_volumes(backup_text, list_text):
     return out
 
 
+# --- The TskAuto walk record check (#78) -------------------------------------
+
+WALK_HEADER = '#tsk-auto-walk v1'
+# blkid TYPEs of the file systems TskAuto must walk on an openable volume:
+# those libtsk autodetects (swap, for one, it doesn't).
+WALKED_TYPES = ('xfs', 'ext2', 'ext3', 'ext4')
+
+
+def read_types(text):
+    """{volume name: blkid TYPE or '-'} from the guest's lv-types.txt: one
+    "<name>\t<type>" line per visible volume."""
+    out = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        f = line.split('\t')
+        if len(f) != 2 or not f[0] or not f[1]:
+            raise Malformed('lv-types line %d is %r, not "<volume>\\t<type>"' % (n, line))
+        out[f[0]] = f[1]
+    return out
+
+
+def read_walk(text):
+    """(pool lines, [(-B, name, visible|hidden)] offered in order, {-B: [fs
+    type]}, {-B: [error text]}, [fs type outside volumes], [error text
+    outside volumes]) from tsk-harness --auto --walk-record. Raises
+    Malformed, naming the line."""
+    lines = text.split('\n')
+    if lines and lines[-1] == '':
+        lines.pop()
+    if not lines or lines[0] != WALK_HEADER:
+        bad = next((l for l in lines if l.startswith('!error')), None)
+        if bad is not None:
+            raise Malformed('the harness wrote no walk record: %s' % bad.replace('\t', ' '))
+        raise Malformed('line 1 is %r, not %r' % (lines[0] if lines else '', WALK_HEADER))
+    pools, offered, fss, errors, fs_out, err_out = [], [], {}, {}, [], []
+    shapes = {'pool': 2, 'volume': 4, 'fs': 3, 'error': 3}
+    for n, line in enumerate(lines[1:], 2):
+        f = line.split('\t')
+        if f[0] not in shapes or len(f) != shapes[f[0]] or '' in f:
+            raise Malformed('line %d is %r, not a walk record line' % (n, line))
+        if f[0] == 'pool':
+            pools.append(f[1])
+            continue
+        if f[1] != '-' and not re.fullmatch(r'[1-9][0-9]*', f[1]):
+            raise Malformed('line %d: %r is not a -B number' % (n, f[1]))
+        if f[0] == 'volume':
+            if f[1] == '-' or f[3] not in ('visible', 'hidden'):
+                raise Malformed('line %d is %r, not "volume\\t<-B>\\t<name>\\tvisible|hidden"' % (n, line))
+            offered.append((int(f[1]), f[2], f[3]))
+        elif f[1] == '-':
+            (fs_out if f[0] == 'fs' else err_out).append(f[2])
+        else:
+            (fss if f[0] == 'fs' else errors).setdefault(int(f[1]), []).append(f[2])
+    return pools, offered, fss, errors, fs_out, err_out
+
+
+def compare_walk(backup_text, types_text, record_text):
+    """The findings, as (ok, text): the record of a whole TskAuto walk
+    against the volume group's metadata and blkid's type of each visible
+    volume. Every visible volume must be offered to the walk under its
+    name; if it is openable and holds a file system libtsk detects, walked
+    once as that type with no error, otherwise not walked with exactly one
+    error. A hidden volume is neither offered nor walked nor has an error.
+    The walk opens exactly one pool, and registers no error outside its
+    volumes."""
+    try:
+        _, _, lvs = read_metadata(backup_text)
+        types = read_types(types_text)
+        want = []
+        for i, lv in enumerate(lvs):
+            visible, openable = expected_flags(lv)
+            if visible == 'visible' and lv['name'] not in types:
+                raise Malformed('no blkid type for the visible volume %s' % lv['name'])
+            want.append((i + 1, lv['name'], visible, openable, types.get(lv['name'], '-')))
+    except Malformed as e:
+        return [(False, 'Ground truth (vgcfgbackup, lv-types) is malformed: %s' % e)]
+    try:
+        pools, offered, fss, errors, fs_out, err_out = read_walk(record_text)
+    except Malformed as e:
+        return [(False, 'the walk record: %s' % e)]
+
+    out = []
+    if len(pools) == 1:
+        out.append((True, 'the walk opened one pool, at byte %s' % pools[0]))
+    else:
+        out.append((False, 'the walk opened %s' % ('no pool' if not pools else '%d pools' % len(pools))))
+    by_block = {}
+    for block, name, shown in offered:
+        by_block.setdefault(block, []).append((name, shown))
+
+    def errs(b):
+        e = errors.get(b, [])
+        return '%d error%s%s' % (len(e), '' if len(e) == 1 else 's', (': ' + '; '.join(e)) if e else '')
+
+    for block, name, visible, openable, fstype in want:
+        what = 'volume %d (-B %d): %s' % (block, block, name)
+        got = by_block.pop(block, [])
+        walked, e = fss.get(block, []), errors.get(block, [])
+        if visible == 'hidden':
+            if got or walked or e:
+                out.append((False, '%s: hidden, but %s' % (what, ', '.join(
+                    x for x in ['offered to the walk' if got else '',
+                                'walked as %s' % '/'.join(walked) if walked else '',
+                                errs(block) if e else ''] if x))))
+            else:
+                out.append((True, '%s: hidden, not offered' % what))
+            continue
+        if not got:
+            out.append((False, '%s: visible, but not offered to the walk' % what))
+            continue
+        if len(got) > 1:
+            out.append((False, '%s: offered %d times' % (what, len(got))))
+            continue
+        if got[0] != (name, 'visible'):
+            out.append((False, '%s: offered as %s, %s' % (what, got[0][0], got[0][1])))
+            continue
+        if openable == 'openable' and fstype in WALKED_TYPES:
+            if walked == [fstype] and not e:
+                out.append((True, '%s: walked as %s' % (what, fstype)))
+            elif not walked:
+                out.append((False, '%s: not walked (%s), but it is openable and blkid says %s'
+                            % (what, errs(block), fstype)))
+            elif len(walked) == 1 and not e:
+                out.append((False, '%s: walked as %s, but blkid says %s' % (what, walked[0], fstype)))
+            else:
+                out.append((False, '%s: walked as %s with %s; blkid says %s'
+                            % (what, '/'.join(walked), errs(block), fstype)))
+            continue
+        why = 'not openable' if openable != 'openable' else 'blkid says %s' % fstype
+        if walked:
+            out.append((False, '%s: walked as %s, but it can\'t be walked (%s)' % (what, '/'.join(walked), why)))
+        elif len(e) == 1:
+            out.append((True, '%s: one error, not walked (%s): %s' % (what, why, e[0])))
+        elif not e:
+            out.append((False, '%s: no error and not walked, but it can\'t be walked (%s): one error expected'
+                        % (what, why)))
+        else:
+            out.append((False, '%s: %s, but it can\'t be walked (%s): one error expected' % (what, errs(block), why)))
+    for block in sorted(by_block):
+        for name, _ in by_block[block]:
+            out.append((False, 'volume %d (-B %d): %s: offered to the walk, not in LVM\'s metadata'
+                        % (block, block, name)))
+    for t in fs_out:
+        out.append((True, 'a file system outside the pool volumes: %s' % t))
+    for t in err_out:
+        out.append((False, 'an error outside the pool volumes: %s' % t))
+    return out
+
+
 # --- Self-test ---------------------------------------------------------------
 
 BACKUP = '''# Generated by LVM2 version 2.03.33(2)-RHEL9 (2025-05-05): Mon Nov 30 2026
@@ -356,6 +513,31 @@ FLAGS_BACKUP = '''tskvg {
 }
 '''
 
+WALK_BACKUP = FLAGS_BACKUP.replace('\t}\n}\n', '''
+\t\tswap {
+\t\t\tid = "EEEEEE-0000-1111-2222-3333-4444-EEEEEE"
+\t\t\tstatus = ["READ", "WRITE", "VISIBLE"]
+\t\t\tsegment1 {
+\t\t\t\ttype = "striped"
+\t\t\t}
+\t\t}
+\t}
+}
+''')
+
+# blkid's TYPE of each visible volume, as the guest writes it.
+WALK_TYPES = 'xfs\txfs\npool\t-\nswap\tswap\n'
+
+WALK_RECORD = ('''#tsk-auto-walk v1
+pool\t1048576
+volume\t1\txfs\tvisible
+fs\t1\txfs
+volume\t2\tpool\tvisible
+error\t2\tGeneral pool error (Block: 2)
+volume\t5\tswap\tvisible
+error\t5\tCannot determine file system type (Block: 5)
+''')
+
 FLAGS_LIST = (LIST_HEADER + '\n'
               '1\txfs\tvisible\topenable\n'
               '2\tpool\tvisible\tnot-openable\n'
@@ -435,6 +617,57 @@ def self_test():
           'Ground truth' in flag_fails(FLAGS_BACKUP.replace('\t\t\tstatus = ["READ", "WRITE"]\n', '', 1), FLAGS_LIST)[0])
     check('flags: pstat\'s Ground truth sample has no status: malformed',
           'Ground truth' in flag_fails(BACKUP, FLAGS_LIST)[0])
+
+    def walk_fails(record, backup=WALK_BACKUP, types=WALK_TYPES):
+        return [text for ok, text in compare_walk(backup, types, record) if not ok]
+
+    check('walk: as LVM says, no failure, one finding per volume and the pool',
+          walk_fails(WALK_RECORD) == [] and len(compare_walk(WALK_BACKUP, WALK_TYPES, WALK_RECORD)) == 6)
+    check('walk: a file system of another type',
+          walk_fails(WALK_RECORD.replace('fs\t1\txfs', 'fs\t1\text4')) ==
+          ['volume 1 (-B 1): xfs: walked as ext4, but blkid says xfs'])
+    check('walk: a supported volume not walked, one error',
+          walk_fails(WALK_RECORD.replace('fs\t1\txfs', 'error\t1\tsome error')) ==
+          ['volume 1 (-B 1): xfs: not walked (1 error: some error), but it is openable and blkid says xfs'])
+    check('walk: a walked volume with an error',
+          len(walk_fails(WALK_RECORD.replace('fs\t1\txfs\n', 'fs\t1\txfs\nerror\t1\tx\n'))) == 1)
+    check('walk: a hidden volume offered',
+          walk_fails(WALK_RECORD + 'volume\t3\tpool_tdata\thidden\n') ==
+          ['volume 3 (-B 3): pool_tdata: hidden, but offered to the walk'])
+    check('walk: a hidden volume walked, with an error',
+          len(walk_fails(WALK_RECORD + 'volume\t4\tmirror_rimage_0\thidden\nfs\t4\text4\nerror\t4\tx\n')) == 1)
+    check('walk: a visible volume not offered',
+          walk_fails(WALK_RECORD.replace('volume\t5\tswap\tvisible\nerror\t5\tCannot determine file system type (Block: 5)\n', '')) ==
+          ['volume 5 (-B 5): swap: visible, but not offered to the walk'])
+    check('walk: swap with no error',
+          walk_fails(WALK_RECORD.replace('error\t5\tCannot determine file system type (Block: 5)\n', '')) ==
+          ['volume 5 (-B 5): swap: no error and not walked, but it can\'t be walked (blkid says swap): one error expected'])
+    check('walk: swap with two errors',
+          len(walk_fails(WALK_RECORD + 'error\t5\tagain\n')) == 1)
+    check('walk: the thin pool walked',
+          len(walk_fails(WALK_RECORD.replace('error\t2\tGeneral pool error (Block: 2)', 'fs\t2\txfs'))) == 1)
+    check('walk: offered under another name',
+          len(walk_fails(WALK_RECORD.replace('volume\t1\txfs', 'volume\t1\tother'))) == 1)
+    check('walk: offered twice',
+          len(walk_fails(WALK_RECORD + 'volume\t1\txfs\tvisible\n')) == 1)
+    check('walk: a volume not in the metadata',
+          walk_fails(WALK_RECORD + 'volume\t6\tmore\tvisible\n') ==
+          ['volume 6 (-B 6): more: offered to the walk, not in LVM\'s metadata'])
+    check('walk: an error outside any pool volume',
+          walk_fails(WALK_RECORD + 'error\t-\tCannot determine file system type\n') ==
+          ['an error outside the pool volumes: Cannot determine file system type'])
+    check('walk: a file system outside the pool is a note',
+          walk_fails(WALK_RECORD + 'fs\t-\txfs\n') == [] and
+          (True, 'a file system outside the pool volumes: xfs') in
+          compare_walk(WALK_BACKUP, WALK_TYPES, WALK_RECORD + 'fs\t-\txfs\n'))
+    check('walk: no pool', walk_fails(WALK_RECORD.replace('pool\t1048576\n', '')) ==
+          ['the walk opened no pool'] + walk_fails(WALK_RECORD.replace('pool\t1048576\n', ''))[1:])
+    check('walk: two pools', 'the walk opened 2 pools' in walk_fails(WALK_RECORD + 'pool\t0\n'))
+    check('walk: the harness\'s !error Manifest',
+          'the walk record' in walk_fails('#tsk-manifest v1\n!error\timg-open\tx\n')[0])
+    check('walk: a malformed line', len(walk_fails(WALK_RECORD + 'fs\t1\n')) == 1)
+    check('walk: a visible volume with no blkid type is malformed Ground truth',
+          'Ground truth' in walk_fails(WALK_RECORD, types='xfs\txfs\npool\t-\n')[0])
     for name in failed:
         print('FAIL self-test: %s' % name)
     if failed:
@@ -446,16 +679,18 @@ def self_test():
 def main(argv):
     if argv == ['self-test']:
         return self_test()
-    commands = {'compare': compare, 'compare-volumes': compare_volumes}
-    if len(argv) != 3 or argv[0] not in commands:
+    commands = {'compare': compare, 'compare-volumes': compare_volumes,
+                'compare-walk': compare_walk}
+    nargs = 4 if argv and argv[0] == 'compare-walk' else 3
+    if len(argv) != nargs or argv[0] not in commands:
         sys.stderr.write(__doc__)
         return 2
-    with open(argv[1]) as f:
-        backup = f.read()
-    with open(argv[2]) as f:
-        output = f.read()
+    texts = []
+    for path in argv[1:]:
+        with open(path) as f:
+            texts.append(f.read())
     rc = 0
-    for ok, text in commands[argv[0]](backup, output):
+    for ok, text in commands[argv[0]](*texts):
         print('%s %s' % ('OK  ' if ok else 'FAIL', text))
         rc = rc or (0 if ok else 1)
     return rc
