@@ -223,18 +223,12 @@ TskAuto::filterVol(const TSK_VS_PART_INFO * /*vs_part*/)
 TSK_FILTER_ENUM
 TskAuto::filterPoolVol(const TSK_POOL_VOLUME_INFO * /*pool_vol*/)
 {
-    /* Most of our tools can't handle pool volumes yet */
-    if (tsk_verbose)
-        fprintf(stderr, "filterPoolVol: Pool handling is not yet implemented for this tool\n");
-    return TSK_FILTER_SKIP;
+    return TSK_FILTER_CONT;
 }
 
 TSK_FILTER_ENUM
 TskAuto::filterPool(const TSK_POOL_INFO * /*pool_info*/) {
-    /* Most of our tools can't handle pool volumes yet */
-    if (tsk_verbose)
-        fprintf(stderr, "filterPool: Pool handling is not yet implemented for this tool\n");
-    return TSK_FILTER_SKIP;
+    return TSK_FILTER_CONT;
 }
 
 TSK_FILTER_ENUM 

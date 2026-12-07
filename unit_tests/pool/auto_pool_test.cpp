@@ -205,6 +205,48 @@ class PoolWalker : public TskAuto {
     bool m_stop_on_error = false;
 };
 
+// A subclass with no filter of its own for pools and pool volumes: it has
+// TskAuto's answers for them. Records, per file system in the order of
+// filterFs, the paths passed to processFile (chosen as PoolWalker does).
+class DefaultWalker : public TskAuto {
+  public:
+    DefaultWalker()
+    {
+        setFileFilterFlags(TSK_FS_DIR_WALK_FLAG_ALLOC);
+    }
+
+    uint8_t handleError() override
+    {
+        return 0;
+    }
+
+    TSK_RETVAL_ENUM
+    processFile(TSK_FS_FILE *file, const char *path) override
+    {
+        const TSK_FS_NAME *name = file->name;
+        if (name == nullptr || name->name == nullptr ||
+            TSK_FS_ISDOT(name->name) ||
+            name->meta_addr == TSK_FS_ORPHANDIR_INUM(file->fs_info) ||
+            name->type == TSK_FS_NAME_TYPE_VIRT ||
+            name->type == TSK_FS_NAME_TYPE_VIRT_DIR) {
+            return TSK_OK;
+        }
+        paths.back().insert("/" + std::string(path) + name->name);
+        return TSK_OK;
+    }
+
+    TSK_FILTER_ENUM
+    filterFs(TSK_FS_INFO *fs) override
+    {
+        types.push_back(fs->ftype);
+        paths.emplace_back();
+        return TSK_FILTER_CONT;
+    }
+
+    std::vector<TSK_FS_TYPE_ENUM> types;
+    std::vector<Paths> paths;
+};
+
 // Opens the image for the walker.
 void
 attach(PoolWalker &walker, const ImgPtr &img, const std::string &what)
@@ -346,6 +388,10 @@ class AutoPoolTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(find_files_in_pool_opens_one_member);
     CPPUNIT_TEST(skipped_pool);
     CPPUNIT_TEST(stop_at_the_pool);
+    CPPUNIT_TEST(default_filters_walk_an_lvm_pool);
+    CPPUNIT_TEST(default_filters_walk_an_lvm_pool_in_a_partition);
+    CPPUNIT_TEST(default_filters_walk_an_apfs_container);
+    CPPUNIT_TEST(default_pool_filters_answer_cont);
     CPPUNIT_TEST_SUITE_END();
 
   public:
@@ -990,6 +1036,64 @@ class AutoPoolTest : public CppUnit::TestFixture {
             CPPUNIT_ASSERT_MESSAGE(name, walker.volumes.empty());
             CPPUNIT_ASSERT_MESSAGE(name, walker.getErrorList().empty());
         }
+    }
+
+    // TskAuto's own filterPool and filterPoolVol let the walk go on: a
+    // subclass that overrides neither gets the file systems of both volumes
+    // of single, as it gets a partition's.
+    void default_filters_walk_an_lvm_pool()
+    {
+        DefaultWalker walker;
+        const ImgPtr img = open_image("lvm/single.img");
+        CPPUNIT_ASSERT(img != nullptr);
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(0), walker.openImageHandle(img.get()));
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT_EQUAL(size_t(2), walker.paths.size());
+        CPPUNIT_ASSERT(walker.paths[0] == manifest_paths("xfs/v5.manifest"));
+        CPPUNIT_ASSERT(
+            walker.paths[1] == manifest_paths("lvm/single-ext4.manifest"));
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // The same through a volume system (the GPT partition of partition).
+    void default_filters_walk_an_lvm_pool_in_a_partition()
+    {
+        DefaultWalker walker;
+        const ImgPtr img = open_image("lvm/partition.img");
+        CPPUNIT_ASSERT(img != nullptr);
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(0), walker.openImageHandle(img.get()));
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT_EQUAL(size_t(1), walker.paths.size());
+        CPPUNIT_ASSERT(
+            walker.paths[0] == manifest_paths("lvm/partition-inpart.manifest"));
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // And for APFS: the container's volume is opened.
+    void default_filters_walk_an_apfs_container()
+    {
+        DefaultWalker walker;
+        const ImgPtr img = open_image("apfs/container.img");
+        CPPUNIT_ASSERT(img != nullptr);
+        CPPUNIT_ASSERT_EQUAL(
+            static_cast<uint8_t>(0), walker.openImageHandle(img.get()));
+
+        CPPUNIT_ASSERT_EQUAL(static_cast<uint8_t>(0), walker.findFilesInImg());
+        CPPUNIT_ASSERT(
+            walker.types == std::vector<TSK_FS_TYPE_ENUM>({TSK_FS_TYPE_APFS}));
+        CPPUNIT_ASSERT(walker.getErrorList().empty());
+    }
+
+    // The answers themselves (the arguments are not read).
+    void default_pool_filters_answer_cont()
+    {
+        DefaultWalker walker;
+        CPPUNIT_ASSERT_EQUAL(TSK_FILTER_CONT, walker.filterPool(nullptr));
+        CPPUNIT_ASSERT_EQUAL(TSK_FILTER_CONT, walker.filterPoolVol(nullptr));
     }
 };
 CPPUNIT_TEST_SUITE_REGISTRATION(AutoPoolTest);
