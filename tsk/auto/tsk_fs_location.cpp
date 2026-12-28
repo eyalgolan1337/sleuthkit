@@ -71,11 +71,9 @@ TskFsLocation::fromFs(const TSK_FS_INFO *a_fs, TskFsLocation &a_out)
                 }
                 return 1;
             }
-            // The pool image's volume number is its logical volume's
-            // index + 1 (LVM2PoolCompat::getImageInfo).
-            const std::vector<LVM2LogicalVolume> &lvs = lvm->volume_group().lvs;
             const TSK_DADDR_T block = pool_img->pvol_block;
-            if (block == 0 || block > lvs.size()) {
+            const LVM2LogicalVolume *lv = lvm->volume(block);
+            if (lv == NULL) {
                 tsk_error_reset();
                 tsk_error_set_errno(TSK_ERR_POOL_ARG);
                 return 1;
@@ -83,8 +81,8 @@ TskFsLocation::fromFs(const TSK_FS_INFO *a_fs, TskFsLocation &a_out)
             loc.m_poolVolume = true;
             loc.m_memberOffsets = lvm->member_offsets();
             loc.m_volume = block;
-            loc.m_volumeName = lvs[block - 1].name;
-            loc.m_volumeId = lvs[block - 1].id;
+            loc.m_volumeName = lv->name;
+            loc.m_volumeId = lv->id;
         }
         a_out = std::move(loc);
         return 0;
@@ -179,21 +177,26 @@ TskFsHandle::release() noexcept
 }
 
 uint8_t
-TskFsHandle::open(
-    TSK_IMG_INFO *a_img, TSK_OFF_T a_offset, TSK_FS_TYPE_ENUM a_ftype)
+TskFsHandle::adopt(TSK_FS_INFO *a_fs)
 {
-    release();
-    TSK_FS_INFO *fs = tsk_fs_open_img(a_img, a_offset, a_ftype);
-    if (fs == NULL) {
+    if (a_fs == NULL) {
         return 1;
     }
-    m_fs.reset(new (std::nothrow) TskFsInfo(fs));
+    m_fs.reset(new (std::nothrow) TskFsInfo(a_fs));
     if (!m_fs) {
-        tsk_fs_close(fs);
+        tsk_fs_close(a_fs);
         set_malloc_error();
         return 1;
     }
     return 0;
+}
+
+uint8_t
+TskFsHandle::open(
+    TSK_IMG_INFO *a_img, TSK_OFF_T a_offset, TSK_FS_TYPE_ENUM a_ftype)
+{
+    release();
+    return adopt(tsk_fs_open_img(a_img, a_offset, a_ftype));
 }
 
 uint8_t
@@ -217,11 +220,9 @@ TskFsHandle::open(TSK_IMG_INFO *a_img, const TskFsLocation &a_loc)
         // The volume with that number must still be the same one.
         const LVM2Pool *lvm = LVM2Pool::of(pool.get());
         const TSK_DADDR_T block = a_loc.getVolumeNumber();
-        const std::vector<LVM2LogicalVolume> *lvs =
-            lvm != NULL ? &lvm->volume_group().lvs : NULL;
-        if (lvs == NULL || block == 0 || block > lvs->size() ||
-            (*lvs)[block - 1].name != a_loc.getVolumeName() ||
-            (*lvs)[block - 1].id != a_loc.getVolumeId()) {
+        const LVM2LogicalVolume *lv = lvm != NULL ? lvm->volume(block) : NULL;
+        if (lv == NULL || lv->name != a_loc.getVolumeName() ||
+            lv->id != a_loc.getVolumeId()) {
             tsk_error_reset();
             tsk_error_set_errno(TSK_ERR_POOL_GENPOOL);
             tsk_error_set_errstr2("Block: %" PRIuDADDR, block);
@@ -234,15 +235,8 @@ TskFsHandle::open(TSK_IMG_INFO *a_img, const TskFsLocation &a_loc)
         if (!pool_img) {
             return 1;
         }
-        TSK_FS_INFO *fs = tsk_fs_open_img(
-            pool_img.get(), pool->img_offset, a_loc.getFsType());
-        if (fs == NULL) {
-            return 1;
-        }
-        m_fs.reset(new (std::nothrow) TskFsInfo(fs));
-        if (!m_fs) {
-            tsk_fs_close(fs);
-            set_malloc_error();
+        if (adopt(tsk_fs_open_img(
+                pool_img.get(), pool->img_offset, a_loc.getFsType())) != 0) {
             return 1;
         }
         m_poolImg = pool_img.release();
@@ -258,9 +252,7 @@ TskFsHandle::open(TSK_IMG_INFO *a_img, const TskFsLocation &a_loc)
 TskFsInfo &
 TskFsHandle::fs()
 {
-    // Before an open, or after a move: a TskFsInfo with no file system.
-    if (!m_fs) {
-        m_fs.reset(new TskFsInfo());
-    }
-    return *m_fs;
+    // Before an open, after a failed one or after a move: a TskFsInfo with
+    // no file system, this holder's own.
+    return m_fs ? *m_fs : m_none;
 }

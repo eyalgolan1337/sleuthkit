@@ -65,6 +65,14 @@ class LVM2Pool : public TSKPool {
     /// in this order, the pool is the same again.
     std::vector<TSK_OFF_T> member_offsets() const;
 
+    /// The logical volume of a pool volume number (TSK_POOL_VOLUME_INFO
+    /// block: index + 1 in volume_group().lvs), or NULL if there is none.
+    const LVM2LogicalVolume *volume(TSK_DADDR_T block) const noexcept
+    {
+        return block == 0 || block > _vg.lvs.size() ? nullptr
+                                                    : &_vg.lvs[block - 1];
+    }
+
   protected:
     /// A member of the pool: a physical volume of the metadata and where
     /// it is.

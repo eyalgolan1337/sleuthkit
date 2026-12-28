@@ -54,8 +54,10 @@ class TskFsLocation {
      * open (for TskAuto, in filterFs() or processFile()).
      * @param a_fs The open file system
      * @param a_out Set to its location; left as it was on error
-     * @return 0 on success, 1 on error with the TSK error set: a_fs is NULL,
-     * or it is in a pool of another type than LVM (TSK_ERR_POOL_UNSUPTYPE)
+     * @return 0 on success, 1 on error with the TSK error set: a_fs is NULL
+     * or not an open file system (TSK_ERR_FS_ARG), it is in a pool of
+     * another type than LVM (TSK_ERR_POOL_UNSUPTYPE), or its pool image
+     * names no volume of the pool (TSK_ERR_POOL_ARG)
      */
     static uint8_t fromFs(const TSK_FS_INFO *a_fs, TskFsLocation &a_out);
 
@@ -157,14 +159,18 @@ class TskFsHandle {
     /**
      * @return The open file system, for use wherever a TskFsInfo is taken
      * (for example TskFsFile::open()). It stays owned by this holder: do
-     * not close() it. Before a successful open() it holds no file system.
+     * not close() it. Before a successful open(), after a failed one and
+     * after a move it holds no file system.
      */
     TskFsInfo &fs();
 
   private:
     void release() noexcept;
+    /// Holds an opened file system (closes it on failure); 1 for NULL.
+    uint8_t adopt(TSK_FS_INFO *a_fs);
 
     std::unique_ptr<TskFsInfo> m_fs;
+    TskFsInfo m_none; ///< what fs() gives when nothing is open
     TSK_IMG_INFO *m_poolImg;
     const TSK_POOL_INFO *m_pool;
 };

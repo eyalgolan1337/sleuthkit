@@ -318,6 +318,7 @@ class FsLocationTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(volume_groups_of_several_members);
     CPPUNIT_TEST(striped_volumes);
     CPPUNIT_TEST(file_system_in_a_partition);
+    CPPUNIT_TEST(file_system_on_a_whole_disk);
     CPPUNIT_TEST(offset_form_opens_as_tsk_fs_info);
     CPPUNIT_TEST(volume_number_now_names_a_volume_of_another_name);
     CPPUNIT_TEST(volume_number_now_names_a_volume_of_another_id);
@@ -443,6 +444,20 @@ class FsLocationTest : public CppUnit::TestFixture {
         CPPUNIT_ASSERT(loc.getVolumeName().empty());
         CPPUNIT_ASSERT(loc.getVolumeId().empty());
         expect_reopens(img.get(), loc, "lvm/single-ext4.manifest");
+    }
+
+    // A file system on a whole disk (no volume system, no LVM): offset 0.
+    void file_system_on_a_whole_disk()
+    {
+        const pooltest::ChangedImage disk(
+            "whole-ext4.img", volume_content("lvm/single.img", 2));
+        const ImgPtr img = open_path(disk.path());
+        const std::vector<TskFsLocation> locs = capture(img.get());
+        CPPUNIT_ASSERT_EQUAL(size_t(1), locs.size());
+        CPPUNIT_ASSERT(!locs[0].isPoolVolume());
+        CPPUNIT_ASSERT_EQUAL(TSK_OFF_T(0), locs[0].getOffset());
+        CPPUNIT_ASSERT_EQUAL(TSK_FS_TYPE_EXT4, locs[0].getFsType());
+        expect_reopens(img.get(), locs[0], "lvm/single-ext4.manifest");
     }
 
     // TskFsHandle::open(img, offset, type) gives what TskFsInfo::open gives

@@ -9,7 +9,9 @@ libtskauto_la_SOURCES = auto.cpp auto_db.cpp db_sqlite.cpp \
 	case_db.cpp guid.cpp tsk_db.cpp tsk_case_db.h \
 	tsk_auto.h tsk_auto_i.h tsk_case_db.h tsk_db.h tsk_db_sqlite.h \
 	guid.h is_image_supported.cpp \
-    tsk_is_image_supported.h tsk_fs_location.cpp tsk_fs_location.h
+    tsk_is_image_supported.h
+# The fork's (#88): file system locations and reopening them.
+libtskauto_la_SOURCES += tsk_fs_location.cpp tsk_fs_location.h
 
 # Compile the bundled sqlite3 if there isn't an existing lib to use.
 # sqlite3.c is a third-party file we do not maintain; suppress all compiler
