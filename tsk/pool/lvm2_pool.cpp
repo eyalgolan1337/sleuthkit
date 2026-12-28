@@ -379,6 +379,29 @@ LVM2Pool::read_volume(
     return static_cast<ssize_t>(done);
 }
 
+const LVM2Pool *
+LVM2Pool::of(const TSK_POOL_INFO *pool) noexcept
+{
+    if (pool == nullptr || pool->tag != TSK_POOL_INFO_TAG ||
+        pool->ctype != TSK_POOL_TYPE_LVM || pool->impl == nullptr) {
+        return nullptr;
+    }
+    // tsk_pool_open_img makes every LVM pool an LVM2PoolCompat.
+    return static_cast<const TSKPoolCompat<LVM2Pool> *>(pool->impl);
+}
+
+std::vector<TSK_OFF_T>
+LVM2Pool::member_offsets() const
+{
+    std::vector<TSK_OFF_T> offsets;
+    for (const img_t &member : _members) {
+        if (member.first == _img) {
+            offsets.push_back(member.second);
+        }
+    }
+    return offsets;
+}
+
 ssize_t
 LVM2Pool::read(uint64_t address, char *buf, size_t buf_size) const noexcept
 {

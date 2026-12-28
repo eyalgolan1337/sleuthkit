@@ -55,6 +55,16 @@ class LVM2Pool : public TSKPool {
     ssize_t read_volume(const LVM2LogicalVolume &lv, uint64_t offset, char *buf,
         size_t len) const;
 
+    /// The pool of an open LVM pool (ctype TSK_POOL_TYPE_LVM), or NULL for
+    /// any other pool.
+    static const LVM2Pool *of(const TSK_POOL_INFO *pool) noexcept;
+
+    /// The byte offsets of the members given to the constructor that are
+    /// in the first member's image, in the order they were given: the
+    /// first is the pool's offset. Opened at these offsets of that image,
+    /// in this order, the pool is the same again.
+    std::vector<TSK_OFF_T> member_offsets() const;
+
   protected:
     /// A member of the pool: a physical volume of the metadata and where
     /// it is.

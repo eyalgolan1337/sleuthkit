@@ -16,5 +16,6 @@
 #include "tsk/hashdb/tsk_hashdb.h"
 #include "tsk/auto/tsk_auto.h"
 #include "tsk/pool/tsk_pool.h"
+#include "tsk/auto/tsk_fs_location.h"
 
 #endif

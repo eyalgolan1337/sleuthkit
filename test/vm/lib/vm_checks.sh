@@ -90,6 +90,14 @@ vm_lv_name() { echo "${1#"$LVM_VG"-}"; }
 # and auto-host (also in the Known failure list).
 vm_auto_checks() { vm_is_lvm "$1"; }
 
+# The reopen checks (#88): on each LVM volume, in the same frozen window, the
+# harness walks the whole LVM disk with TskAuto, takes the location of the
+# file system in the volume's pool volume (TskFsLocation) and writes it as
+# opened again after the walk (TskFsHandle; tsk-harness --auto --reopen);
+# compared with the same Ground truth. Check names reopen-guest and
+# reopen-host (also in the Known failure list).
+vm_reopen_checks() { vm_is_lvm "$1"; }
+
 # vm_tool_checks <partition>: true if the partition gets the CLI tool checks:
 # every Strict check partition, but an LVM volume only on one member.
 vm_tool_checks() {
@@ -153,6 +161,7 @@ vm_comparisons() {
         for side in guest host; do
             pairs+=("strict-$side:$part")
             vm_auto_checks "$part" && pairs+=("auto-$side:$part")
+            vm_reopen_checks "$part" && pairs+=("reopen-$side:$part")
             vm_tool_checks "$part" || continue
             for tool in "${TOOL_CHECKS[@]}"; do
                 pairs+=("$tool-$side:$part")

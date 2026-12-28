@@ -236,11 +236,13 @@ host_where_error() {
     fi
 }
 
-# host_run <partition> [<result dir> [auto]]: the Host-side run of the
-# partition, in a one-off container. Results in the result directory (default
-# strict-host/<partition>/, the Strict check's), like a guest step's. With
-# auto (an LVM volume, #68), the harness walks the whole .vmdk with TskAuto
-# for the volume's pool volume instead (host-run.sh --auto).
+# host_run <partition> [<result dir> [auto|reopen]]: the Host-side run of
+# the partition, in a one-off container. Results in the result directory
+# (default strict-host/<partition>/, the Strict check's), like a guest
+# step's. With auto (an LVM volume, #68), the harness walks the whole .vmdk
+# with TskAuto for the volume's pool volume instead (host-run.sh --auto);
+# with reopen (#88), it opens that file system again after the walk
+# (host-run.sh --auto --reopen).
 host_run() {
     local part=$1 dir=${2:-$OUT/strict-host/$1} auto=${3:-} rc start err image where pool=()
     mkdir -p "$dir"
@@ -248,7 +250,10 @@ host_run() {
     start=$SECONDS
     err=$(host_where_error "$part")
     { read -r image; read -r where; mapfile -t pool; } < <(host_where "$part")
-    if [[ -n $auto ]]; then
+    if [[ $auto == reopen ]]; then
+        pool=(--auto --reopen "${pool[@]}")
+        where=-
+    elif [[ -n $auto ]]; then
         pool=(--auto "${pool[@]}")
         where=-
     fi
@@ -256,7 +261,7 @@ host_run() {
         echo "$err" >"$dir/host-run.log"
         rc=125
     elif [[ -n $auto ]]; then
-        log "Host-side TskAuto walk: $image, pool volume ${pool[2]}"
+        log "Host-side TskAuto walk$([[ $auto == reopen ]] && echo ", reopened after it"): $image, pool volume ${pool[-1]}"
     else
         log "Host-side run: $image, partition $where${pool[1]:+, pool volume ${pool[1]}}"
     fi
@@ -383,18 +388,24 @@ guest_tools_where() {
 strict_check() {
     local part=$1 mnt=$2 dev dir=$OUT/strict-guest/$1 gout=$GUEST_DIR/out/$1
     local break_path= rc spots walk_spots tdir=$dir/tool-steps target=() tools_where=()
-    local flush_devs tools= auto= adir=$dir/auto
+    local flush_devs tools= auto= adir=$dir/auto reopen= rdir=$dir/reopen
     dev=$(vm_fs_device "$part")
     flush_devs=("$dev")
     vm_is_lvm "$part" && flush_devs+=("/dev/$LVM_DISK")
     vm_tool_checks "$part" && tools=1
     vm_auto_checks "$part" && auto=1
+    vm_reopen_checks "$part" && reopen=1
     mkdir -p "$dir" "$tdir"
     : >"$dir/steps.tsv"
     # The TskAuto walk check's guest step (#68), apart from the harness's.
     if [[ -n $auto ]]; then
         mkdir -p "$adir"
         : >"$adir/steps.tsv"
+    fi
+    # The reopen check's guest step (#88), likewise.
+    if [[ -n $reopen ]]; then
+        mkdir -p "$rdir"
+        : >"$rdir/steps.tsv"
     fi
     # The CLI tool checks' guest steps, apart from the harness's.
     : >"$tdir/steps.tsv"
@@ -443,10 +454,13 @@ strict_check() {
             [[ -n $tools ]] && step "$tdir" run-tools "${target[0]}" "$gout" "${tools_where[@]}"
             [[ -n $auto ]] && step "$adir" run "/dev/$LVM_DISK" "$gout/auto.manifest" \
                 --auto --pool-volume "${POOL_VOLUME[$part]}"
+            [[ -n $reopen ]] && step "$rdir" run "/dev/$LVM_DISK" "$gout/reopen.manifest" \
+                --auto --reopen --pool-volume "${POOL_VOLUME[$part]}"
         fi
         host_run "$part"
         [[ -n $tools ]] && host_tools "$part"
         [[ -n $auto ]] && host_run "$part" "$OUT/strict-host/$part/auto" auto
+        [[ -n $reopen ]] && host_run "$part" "$OUT/strict-host/$part/reopen" reopen
         if [[ -n $PAUSE ]]; then
             log "test hook: waiting ${PAUSE}s with $mnt frozen"
             sleep "$PAUSE"
@@ -465,6 +479,9 @@ strict_check() {
     fetch "$gout/guest.manifest" "$dir/guest.manifest" || rm -f "$dir/guest.manifest"
     if [[ -n $auto ]]; then
         fetch "$gout/auto.manifest" "$adir/guest.manifest" || rm -f "$adir/guest.manifest"
+    fi
+    if [[ -n $reopen ]]; then
+        fetch "$gout/reopen.manifest" "$rdir/guest.manifest" || rm -f "$rdir/guest.manifest"
     fi
     # The CLI tool checks' Ground truth and the Guest side's tool output.
     fetch "$gout/fs-summary.txt" "$dir/fs-summary.txt" || rm -f "$dir/fs-summary.txt"

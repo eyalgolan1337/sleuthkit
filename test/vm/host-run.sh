@@ -7,6 +7,7 @@
 #   test/vm/host-run.sh [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --auto --pool-volume N OUT - IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --auto --walk-record OUT - IMAGE [READ-ONLY-DIR...]
+#   test/vm/host-run.sh --auto --reopen --pool-volume N OUT - IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --tools GT-DIR [--pool-volume N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #   test/vm/host-run.sh --pstat [--members M,N] OUT PARTITION IMAGE [READ-ONLY-DIR...]
 #
@@ -22,7 +23,9 @@
 # harness walks the whole IMAGE with TskAuto instead and writes the file
 # system it finds in pool volume N (tsk-harness --auto); PARTITION is -.
 # With --auto --walk-record (#78), OUT is the record of that whole walk
-# (tsk-harness --auto --walk-record) instead of a Manifest.
+# (tsk-harness --auto --walk-record) instead of a Manifest. With --auto
+# --reopen (#88), the file system of pool volume N is opened again after the
+# walk from the location the walk took (tsk-harness --auto --reopen).
 #
 # Exit status: the harness's (0 complete, 1 incomplete, 2 error), 3 if
 # something was writable, 127 if the harness isn't built.
@@ -45,12 +48,15 @@ set -uo pipefail
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 HARNESS=$REPO/build/vm-tools/tsk-harness
 
-gt_dir= pool_volume= pstat= auto= pool_members= walk_record=
+gt_dir= pool_volume= pstat= auto= pool_members= walk_record= reopen=
 if [[ ${1:-} == --auto ]]; then
     auto=1
     shift
     if [[ ${1:-} == --walk-record ]]; then
         walk_record=1
+        shift
+    elif [[ ${1:-} == --reopen ]]; then
+        reopen=1
         shift
     fi
 elif [[ ${1:-} == --tools ]]; then
@@ -69,7 +75,7 @@ if [[ ${1:-} == --pool-volume ]]; then
     shift 2
 fi
 if (($# < 3)); then
-    sed -n '2,42p' "$0" >&2
+    sed -n '2,45p' "$0" >&2
     exit 2
 fi
 out=$1 partition=$2 image=$3
@@ -84,6 +90,7 @@ if [[ -n $walk_record ]]; then
 elif [[ -n $auto ]]; then
     [[ -n $pool_volume ]] || { echo "host-run.sh: --auto needs --pool-volume or --walk-record" >&2; exit 2; }
     where+=(--auto)
+    [[ -z $reopen ]] || where+=(--reopen)
 else
     for m in "${members[@]}"; do
         where+=(--partition "$m")
