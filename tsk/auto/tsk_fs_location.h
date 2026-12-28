@@ -160,7 +160,9 @@ class TskFsHandle {
      * @return The open file system, for use wherever a TskFsInfo is taken
      * (for example TskFsFile::open()). It stays owned by this holder: do
      * not close() it. Before a successful open(), after a failed one and
-     * after a move it holds no file system.
+     * after a move it holds no file system. Take the reference after a
+     * successful open() and do not keep it across another open(), a move
+     * or this holder's end.
      */
     TskFsInfo &fs();
 
