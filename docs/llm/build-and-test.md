@@ -194,7 +194,7 @@ The installed set is exactly `nobase_include_HEADERS` in the top-level `Makefile
 
 `tsk/tsk_incs.h` is written by configure (`AC_CONFIG_COMMANDS` in `configure.ac`). It includes `<unistd.h>`, `<inttypes.h>` (after defining `__STDC_FORMAT_MACROS`) and `<sys/param.h>` when they exist, and defines `TSK_MULTITHREAD_LIB` when multithreading is on. `tsk_base.h` includes it on every compiler except MSVC, so a port that does not run configure must generate an equivalent file.
 
-The umbrella header `tsk/libtsk.h` is safe: it and everything it includes (`tsk_base.h`, `tsk_img.h`, `tsk_vs.h`, `tsk_fs.h`, `tsk_hashdb.h`, `tsk_auto.h`, `tsk_pool.h`, `tsk_os.h`, `tsk_incs.h`) reference only installed headers. The hazards are in the other installed headers.
+The umbrella header `tsk/libtsk.h` is safe: it and everything it includes (`tsk_base.h`, `tsk_img.h`, `tsk_vs.h`, `tsk_fs.h`, `tsk_hashdb.h`, `tsk_auto.h`, `tsk_pool.h`, in the fork `tsk/auto/tsk_fs_location.h` (#88), `tsk_os.h`, `tsk_incs.h`) reference only installed headers. The hazards are in the other installed headers.
 
 Installed headers that include a header that is not installed, so they cannot be compiled against an installed tree:
 

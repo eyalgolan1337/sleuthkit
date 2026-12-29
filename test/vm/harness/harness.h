@@ -43,6 +43,12 @@ struct HarnessOptions {
     // Manifest (#78): see AUTO_WALK_HEADER. Excludes pool_volume,
     // partitions, offsets and list_pool_volumes.
     bool walk_record = false;
+    // With auto_walk and pool_volume (#88), take the location of the file
+    // system TskAuto finds in that pool volume (TskFsLocation::fromFs, in
+    // filterFs, its files not walked) and write the Manifest of it opened
+    // again after the walk (TskFsHandle, write_fs_manifest). Excludes
+    // walk_record.
+    bool reopen = false;
 };
 
 // The first line of a pool volume list (--list-pool-volumes).
@@ -81,6 +87,14 @@ Entry entry_from_meta(const std::string &path, const TSK_FS_META &meta);
 // number (the fstools' -B), its name, "visible" or "hidden", "openable" or
 // "not-openable" (TSK_POOL_VOLUME_FLAG_HIDDEN, _NOT_OPENABLE).
 void write_pool_volumes(const TSK_POOL_INFO &pool, std::ostream &out);
+
+// Writes the Manifest of an open file system as run_harness does (every
+// allocated entry from the root, regular files hashed), read through the
+// C++ wrapper classes only (#88): TskFsInfo::dirWalk with
+// TSK_FS_DIR_WALK_FLAG_RECURSE, as TskAuto walks, then TskFsFile, TskFsName
+// and TskFsMeta. An !error Manifest if the root cannot be read. Problems go
+// to `err`. Returns a HarnessExit.
+int write_fs_manifest(TskFsInfo &fs, std::ostream &out, std::ostream &err);
 
 // Opens the image read-only, finds the file system (in the given partition,
 // at the given offset, or at offset 0; or in the given volume of the pool

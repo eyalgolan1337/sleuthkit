@@ -23,6 +23,7 @@ const char USAGE[] =
     "                   [--pool-volume N] [-o FILE] IMAGE...\n"
     "       tsk-harness --auto --pool-volume N [-o FILE] IMAGE...\n"
     "       tsk-harness --auto --walk-record [-o FILE] IMAGE...\n"
+    "       tsk-harness --auto --reopen --pool-volume N [-o FILE] IMAGE...\n"
     "       tsk-harness --list-pool-volumes [--partition N... | --offset "
     "BYTES...]\n"
     "                   [-o FILE] IMAGE...\n"
@@ -50,6 +51,9 @@ const char USAGE[] =
     "  --walk-record   with --auto, write the record of the whole walk\n"
     "                  instead: each pool, pool volume offered, file system\n"
     "                  walked and error registered, in order\n"
+    "  --reopen        with --auto, take the location of the file system in\n"
+    "                  pool volume N during the walk and write it as opened\n"
+    "                  again after the walk (TskFsLocation, TskFsHandle)\n"
     "  --list-pool-volumes  write the volume list of the pool whose members\n"
     "                  start there instead of a Manifest: per volume, its\n"
     "                  -B number, name, visible|hidden, openable|not-openable\n"
@@ -299,6 +303,109 @@ whole_run_error(std::ostream &out, std::ostream &err, const std::string &code,
     return HARNESS_INCOMPLETE;
 }
 
+// The Manifest entry of a file's metadata read through TskFsMeta, as
+// entry_from_meta reads TSK_FS_META.
+Entry
+entry_from_cpp_meta(const std::string &path, const TskFsMeta &meta)
+{
+    Entry e;
+    e.path = path;
+    e.type = type_of(meta.getType());
+    e.inode = meta.getAddr();
+    e.mode = static_cast<uint32_t>(meta.getMode()) & 07777;
+    e.uid = static_cast<uint32_t>(meta.getUid());
+    e.gid = static_cast<uint32_t>(meta.getGid());
+    e.size = meta.getSize() > 0 ? static_cast<uint64_t>(meta.getSize()) : 0;
+    e.nlink = meta.getNLink() > 0 ? static_cast<uint64_t>(meta.getNLink()) : 0;
+    e.mtime = make_time(meta.getMTime(), meta.getMTimeNano());
+    e.ctime = make_time(meta.getCTime(), meta.getCTimeNano());
+    e.atime = make_time(meta.getATime(), meta.getATimeNano());
+    e.has_atime = true;
+    if (meta.getCrTime() != 0 || meta.getCrTimeNano() != 0) {
+        e.crtime = make_time(meta.getCrTime(), meta.getCrTimeNano());
+        e.has_crtime = true;
+    }
+    if (e.type == EntryType::Symlink && meta.getLink() != nullptr) {
+        e.target = meta.getLink();
+        e.has_target = true;
+    }
+    return e;
+}
+
+// Reads a regular file's content through TskFsFile and computes its
+// SHA-256.
+bool
+hash_cpp_content(TskFsFile &file, TSK_OFF_T size, std::string &hex)
+{
+    Sha256 h;
+    std::vector<char> buf(1 << 20);
+    TSK_OFF_T off = 0;
+    while (off < size) {
+        size_t want = buf.size();
+        if (static_cast<TSK_OFF_T>(want) > size - off) {
+            want = static_cast<size_t>(size - off);
+        }
+        const ssize_t n =
+            file.read(off, buf.data(), want, TSK_FS_FILE_READ_FLAG_NONE);
+        if (n <= 0) {
+            return false;
+        }
+        h.update(buf.data(), static_cast<size_t>(n));
+        off += n;
+    }
+    hex = h.hex_digest();
+    return true;
+}
+
+// What write_fs_manifest's directory walk collects.
+struct CppWalk {
+    TSK_INUM_T orphan_dir; // TSK's $OrphanFiles, left out
+    ManifestWriter *writer;
+    std::ostream *err;
+    unsigned problems;
+};
+
+void
+cpp_walk_problem(
+    CppWalk &walk, const std::string &path, const std::string &what)
+{
+    ++walk.problems;
+    *walk.err << "tsk-harness: " << encode_bytes(path) << ": " << what << "\n";
+}
+
+TSK_WALK_RET_ENUM
+cpp_walk_cb(TskFsFile *file, const char *dir, void *ptr)
+{
+    CppWalk &walk = *static_cast<CppWalk *>(ptr);
+    // The wrappers getName() and getMeta() return are the caller's.
+    const std::unique_ptr<TskFsName> name(file->getName());
+    const char *text = name ? name->getName() : nullptr;
+    if (text == nullptr || (name->getFlags() & TSK_FS_NAME_FLAG_ALLOC) == 0 ||
+        TSK_FS_ISDOT(text) || name->getMetaAddr() == walk.orphan_dir ||
+        name->getType() == TSK_FS_NAME_TYPE_VIRT ||
+        name->getType() == TSK_FS_NAME_TYPE_VIRT_DIR) {
+        return TSK_WALK_CONT;
+    }
+    // The parent directory's path, as TskAuto gives it.
+    const std::string path =
+        "/" + std::string(dir != nullptr ? dir : "") + text;
+    const std::unique_ptr<TskFsMeta> meta(file->getMeta());
+    if (!meta || meta->getAddr() != name->getMetaAddr()) {
+        cpp_walk_problem(walk, path, "no metadata (left out)");
+        return TSK_WALK_CONT;
+    }
+    Entry e = entry_from_cpp_meta(path, *meta);
+    if (e.type == EntryType::File) {
+        e.has_sha256 = hash_cpp_content(*file, meta->getSize(), e.sha256);
+        if (!e.has_sha256) {
+            cpp_walk_problem(walk, path,
+                "cannot read content (no SHA-256): " + tsk_error_text());
+        }
+    }
+    walk.writer->write(e);
+    return TSK_WALK_CONT;
+}
+
 // The TskAuto walk (--auto, #68): a TskAuto subclass that lets every
 // volume, pool and pool volume through and collects the entries of the file
 // system it finds in one pool volume (pool volume block N). Errors TskAuto
@@ -307,9 +414,9 @@ whole_run_error(std::ostream &out, std::ostream &err, const std::string &code,
 // it also writes the record of the whole walk there (AUTO_WALK_HEADER).
 class AutoWalker : public TskAuto {
   public:
-    AutoWalker(
-        TSK_DADDR_T block, std::ostream &err, std::ostream *record = nullptr)
-        : m_block(block), m_err(err), m_record(record)
+    AutoWalker(TSK_DADDR_T block, std::ostream &err,
+        std::ostream *record = nullptr, bool reopen = false)
+        : m_block(block), m_err(err), m_record(record), m_reopen(reopen)
     {
         if (m_record != nullptr) {
             *m_record << AUTO_WALK_HEADER << "\n";
@@ -361,6 +468,13 @@ class AutoWalker : public TskAuto {
         }
         if (++m_found > 1) {
             // Reported by result(); the first one is kept.
+            return TSK_FILTER_SKIP;
+        }
+        if (m_reopen) {
+            // Opened again by reopen(), after the walk.
+            if (TskFsLocation::fromFs(fs, m_location) != 0) {
+                m_location_error = tsk_error_text();
+            }
             return TSK_FILTER_SKIP;
         }
         FilePtr root(tsk_fs_file_open_meta(fs, nullptr, fs->root_inum));
@@ -453,6 +567,36 @@ class AutoWalker : public TskAuto {
         return m_problems == 0 ? HARNESS_OK : HARNESS_INCOMPLETE;
     }
 
+    // With reopen, after the walk: writes the Manifest of the file system
+    // whose location filterFs took, opened again through TskFsHandle, or an
+    // !error one as result() does.
+    int reopen(TSK_IMG_INFO *img, std::ostream &out, std::ostream &err) const
+    {
+        if (m_found != 1) {
+            return result(out, err);
+        }
+        if (!m_location_error.empty()) {
+            return whole_run_error(out, err, "location", m_location_error);
+        }
+        err << "tsk-harness: opening the file system again: "
+            << (m_location.isPoolVolume() ? "pool volume " : "offset ")
+            << (m_location.isPoolVolume()
+                       ? std::to_string(m_location.getVolumeNumber())
+                       : std::to_string(m_location.getOffset()))
+            << ", members at bytes ";
+        const std::vector<TSK_OFF_T> &members = m_location.getMemberOffsets();
+        for (size_t i = 0; i < members.size(); ++i) {
+            err << (i ? ", " : "") << members[i];
+        }
+        err << "\n";
+        TskFsHandle handle;
+        tsk_error_reset();
+        if (handle.open(img, m_location) != 0) {
+            return whole_run_error(out, err, "reopen", tsk_error_text());
+        }
+        return write_fs_manifest(handle.fs(), out, err);
+    }
+
   private:
     void leave_volume()
     {
@@ -487,6 +631,9 @@ class AutoWalker : public TskAuto {
     TSK_DADDR_T m_block;
     std::ostream &m_err;
     std::ostream *m_record;    // the walk record, or none
+    bool m_reopen;             // take the location instead of walking
+    TskFsLocation m_location;  // with m_reopen: the one taken
+    std::string m_location_error; // or why fromFs failed
     TSK_DADDR_T m_offered = 0; // the pool volume the walk is in, 0: none
     bool m_in_volume = false; // in pool volume m_block
     bool m_in_fs = false;     // walking its file system
@@ -512,12 +659,13 @@ run_auto(TSK_IMG_INFO *img, const HarnessOptions &opts, std::ostream &out,
     }
     err << "tsk-harness: TskAuto walk of the whole image, pool volume "
         << opts.pool_volume << "\n";
-    AutoWalker walker(static_cast<TSK_DADDR_T>(opts.pool_volume), err);
+    AutoWalker walker(
+        static_cast<TSK_DADDR_T>(opts.pool_volume), err, nullptr, opts.reopen);
     if (walker.openImageHandle(img) != 0) {
         return whole_run_error(out, err, "img-open", tsk_error_text());
     }
     walker.findFilesInImg();
-    return walker.result(out, err);
+    return opts.reopen ? walker.reopen(img, out, err) : walker.result(out, err);
 }
 
 } // namespace
@@ -544,6 +692,10 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
         }
         if (a == "--walk-record") {
             opts.walk_record = true;
+            continue;
+        }
+        if (a == "--reopen") {
+            opts.reopen = true;
             continue;
         }
         if (a == "-o" || a == "--offset" || a == "--partition" ||
@@ -609,6 +761,12 @@ parse_harness_args(const std::vector<std::string> &args, HarnessOptions &opts,
                 "--list-pool-volumes";
         return false;
     }
+    if (opts.reopen &&
+        (!opts.auto_walk || opts.pool_volume == 0 || opts.walk_record)) {
+        error = "--reopen needs --auto and --pool-volume and excludes "
+                "--walk-record";
+        return false;
+    }
     if (opts.auto_walk &&
         ((opts.pool_volume == 0 && !opts.walk_record) ||
             !opts.offsets.empty() || !opts.partitions.empty())) {
@@ -668,6 +826,34 @@ write_pool_volumes(const TSK_POOL_INFO &pool, std::ostream &out)
                        : "openable")
             << "\n";
     }
+}
+
+int
+write_fs_manifest(TskFsInfo &fs, std::ostream &out, std::ostream &err)
+{
+    // The root is read before the writer starts the Manifest. A TskFsFile
+    // with no file of its own makes open() allocate one.
+    tsk_error_reset();
+    TskFsFile none;
+    TskFsFile root;
+    if (root.open(&fs, &none, fs.getRootINum()) != 0) {
+        return whole_run_error(out, err, "root", tsk_error_text());
+    }
+    const std::unique_ptr<TskFsMeta> root_meta(root.getMeta());
+    if (root_meta->getAddr() != fs.getRootINum()) {
+        return whole_run_error(out, err, "root", tsk_error_text());
+    }
+    ManifestWriter writer(out);
+    writer.write(entry_from_cpp_meta("/", *root_meta));
+    CppWalk walk = {fs.getLastINum(), &writer, &err, 0};
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange): flags
+    const auto flags = static_cast<TSK_FS_DIR_WALK_FLAG_ENUM>(
+        TSK_FS_DIR_WALK_FLAG_ALLOC | TSK_FS_DIR_WALK_FLAG_RECURSE);
+    if (fs.dirWalk(fs.getRootINum(), flags, cpp_walk_cb, &walk) != 0) {
+        cpp_walk_problem(
+            walk, "/", "directory walk failed: " + tsk_error_text());
+    }
+    return walk.problems == 0 ? HARNESS_OK : HARNESS_INCOMPLETE;
 }
 
 int

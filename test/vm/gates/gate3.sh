@@ -154,32 +154,39 @@ gate3_strict_host() {
 # and compared with the same Ground truth. Check name in the Known failure
 # list: auto-<side>. TskAuto's errors for the volumes it cannot walk are in
 # the log.
+#
+# gate3_auto <side> <partition> <mount point> [reopen]: with reopen, the
+# reopen check of #88 instead (tsk-harness --auto --reopen: the file system
+# of the volume's pool volume opened again after the TskAuto walk, from the
+# location the walk took), from strict-<side>/<partition>/reopen/. Check
+# name reopen-<side>.
 gate3_auto() {
-    local side=$1 part=$2 mnt=$3 gt=$RUN_DIR/vm/strict-guest/$2/ground-truth.manifest
-    local dir=$RUN_DIR/vm/strict-$1/$2/auto name rc secs
+    local side=$1 part=$2 mnt=$3 kind=${4:-auto} gt=$RUN_DIR/vm/strict-guest/$2/ground-truth.manifest
+    local dir=$RUN_DIR/vm/strict-$1/$2/${4:-auto} name rc secs what="TskAuto walk"
+    [[ $kind == reopen ]] && what="TskAuto walk and reopen"
     if [[ ! -f $dir/steps.tsv ]]; then
-        item_fail "$mnt ($part) was not walked with TskAuto on the $side side: the Strict check sequence stopped before it (see the Strict check, Guest side)"
+        item_fail "$mnt ($part) was not walked with TskAuto ($kind) on the $side side: the Strict check sequence stopped before it (see the Strict check, Guest side)"
         return 1
     fi
     if [[ $side == host ]]; then
-        vm_host_run "$dir" "$mnt ($part), TskAuto walk" || return 1
+        vm_host_run "$dir" "$mnt ($part), $what" || return 1
     else
         if ! IFS=$'\t' read -r name rc secs < <(grep "^run"$'\t' "$dir/steps.tsv"); then
-            item_fail "$mnt ($part): the TskAuto walk did not run in the guest (see the Strict check, Guest side)"
+            item_fail "$mnt ($part): the $what did not run in the guest (see the Strict check, Guest side)"
             return 1
         fi
         echo "== run (exit status $rc, ${secs}s)"
         cat "$dir/run.log"
         if ((rc != 0 && rc != 1)); then
-            item_fail "$mnt ($part): the TskAuto walk failed (exit $rc): $(tail -n1 "$dir/run.log")"
+            item_fail "$mnt ($part): the $what failed (exit $rc): $(tail -n1 "$dir/run.log")"
             return 1
         fi
     fi
     if [[ ! -s $gt || ! -s $dir/$side.manifest ]]; then
-        item_fail "$mnt ($part): no Manifest to compare (Ground truth or the TskAuto walk is missing)"
+        item_fail "$mnt ($part): no Manifest to compare (Ground truth or the $what is missing)"
         return 1
     fi
-    gate3_compare "$gt" "$dir/$side.manifest" "auto-$side" "$part" "$dir/compare.txt"
+    gate3_compare "$gt" "$dir/$side.manifest" "$kind-$side" "$part" "$dir/compare.txt"
 }
 
 # CLI tool check of one tool on one side of a partition's Strict check
@@ -494,6 +501,11 @@ gate_3() {
             gate3_auto guest "$part" "$mnt"
         run_check "auto-host-$part" "TskAuto walk, Host side: $mnt ($part), whole LVM disk .vmdk" \
             gate3_auto host "$part" "$mnt"
+        vm_reopen_checks "$part" || continue
+        run_check "reopen-guest-$part" "TskAuto walk, reopened after it, Guest side: $mnt ($part), whole /dev/$LVM_DISK" \
+            gate3_auto guest "$part" "$mnt" reopen
+        run_check "reopen-host-$part" "TskAuto walk, reopened after it, Host side: $mnt ($part), whole LVM disk .vmdk" \
+            gate3_auto host "$part" "$mnt" reopen
     done
     local tool side
     for entry in "${STRICT_PARTITIONS[@]}"; do

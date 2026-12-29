@@ -20,7 +20,7 @@ check_PROGRAMS = test_pool
 test_pool_SOURCES = test_pool.cpp pool_test_data.h lvm_fixture.cpp \
     lvm_fixture.h lvm_fixture_test.cpp lvm_open_test.cpp auto_pool_test.cpp \
     lvm_read_test.cpp changed_image.h lvm_patch.h lvm_hardening_test.cpp \
-    alloc_hook.cpp alloc_hook.h vm_harness.cpp \
+    alloc_hook.cpp alloc_hook.h fs_location_test.cpp vm_harness.cpp \
     vm_manifest.cpp vm_compare.cpp vm_sha256.cpp
 
 # Test data, made before the tests run: the LVM Fixture images, their

@@ -18,6 +18,7 @@ The installed headers are listed in `nobase_include_HEADERS` in the top-level `M
 | `tsk/hashdb/tsk_hashdb.h` | yes | `tsk_hdb_*` C functions, `TSK_HDB_INFO`, `TskHdbInfo` |
 | `tsk/auto/tsk_is_image_supported.h` | yes, but it includes `tsk/tsk_tools_i.h`, which is not installed (it is only in `EXTRA_DIST` of `tsk/Makefile.am`) | `TskIsImageSupported` |
 | `tsk/auto/guid.h` | yes | GUID helper class |
+| `tsk/auto/tsk_fs_location.h` | yes (the fork's, #88; included by `libtsk.h`) | `TskFsLocation`, `TskFsHandle` (C++ only) |
 | `tsk/auto/tsk_case_db.h`, `tsk_db.h`, `tsk_db_sqlite.h` | no | `TskAutoDb`, `TskCaseDb`, `TskDb`, `TskDbSqlite` |
 | `tsk/hashdb/tsk_hash_info.h`, `tsk_hashdb_i.h`, `tsk/auto/tsk_auto_i.h` | no | `TskHashInfo` struct and internal declarations |
 
@@ -182,6 +183,40 @@ Return values of the `uint8_t findFilesIn*` methods are derived from the error l
 - `getCurVsPartDescr()` (returns `std::string` by value), `getCurVsPartFlag()` and `isCurVsValid()` describe the partition most recently visited. `isCurVsValid()` becomes true at the first partition and is never set back to false; `getCurVsPartFlag()` returns an uninitialized value before that.
 - `enableImageWriter(const char *)` only has an effect on Windows. Elsewhere it leaves the writer disabled and still returns `TSK_OK`.
 - `m_tag` is a public sanity tag (`TSK_AUTO_TAG`) checked by the static walk callbacks. Do not modify it.
+
+### Reopening a file system TskAuto found (the fork's, #88)
+
+`TskAuto` closes each file system and its pool image right after the file system's walk, and its pools only in `closeImage()` (or its destructor), so a `TSK_FS_INFO *` from `filterFs` or `processFile` cannot be kept. For a file system in an LVM pool volume, `fs->offset` is the pool's `img_offset` (the first member's offset, the same for every volume of the group), so `TskFsInfo::open(img, fs->offset, ...)` on the disk image fails. `tsk/auto/tsk_fs_location.h` (`tsk_fs_location.cpp`) adds two classes for this, C++ only:
+
+- **`TskFsLocation`**, a copyable value. `static uint8_t fromFs(const TSK_FS_INFO *fs, TskFsLocation &out)` takes it from an open file system: 0 on success, 1 with the TSK error set (`TSK_ERR_FS_ARG` for a NULL `fs` or one that is not open; `TSK_ERR_POOL_UNSUPTYPE`, errstr the pool type number, for a file system in a pool of another type than LVM, such as an APFS volume), leaving `out` as it was. Call it while `fs` is open; it reads `fs`, and for a pool volume (`fs->img_info->itype == TSK_IMG_TYPE_POOL`) the pool image's `IMG_POOL_INFO` (`pool_info`, `pvol_block`) and the native LVM pool behind it, so nothing has to be kept from `filterPool` or `filterPoolVol`. Accessors: `isPoolVolume()`, `getOffset()` (`fs->offset`), `getMemberOffsets()` (the byte offsets on the image of the volume group's members, in the order the pool was opened with them: the pool's own first; empty if not a pool volume), `getVolumeNumber()` (`TSK_POOL_VOLUME_INFO.block`, index + 1, the tools' `-B`; 0 if not), `getVolumeName()`, `getVolumeId()` (the logical volume's `id` as the metadata writes it, with dashes), `getFsType()` (`fs->ftype`). A default-constructed one is not a pool volume, offset 0, `TSK_FS_TYPE_DETECT`. `static uint8_t fromPoolVolume(memberOffsets, volume, volumeName, volumeId, ftype, TskFsLocation &out)` makes a pool volume's location again from what those accessors returned (`TSK_ERR_POOL_ARG` for no member offsets or volume 0, `out` left as it was); it opens nothing.
+- **`TskFsHandle`**, move-only. `uint8_t open(TSK_IMG_INFO *img, const TskFsLocation &loc)` and `uint8_t open(TSK_IMG_INFO *img, TSK_OFF_T offset, TSK_FS_TYPE_ENUM ftype)` return 0, or 1 with the TSK error set and nothing open. The offset form, and a location that is not a pool volume, call `tsk_fs_open_img(img, offset, ftype)`, as `TskFsInfo::open` does. For a pool volume, the LVM pool is opened again with `tsk_pool_open_img(..., TSK_POOL_TYPE_LVM)` on `img` at the member offsets (a new parse: `TskAuto`'s pools are not reused); if the recorded volume number names no volume now, or one with another name or identifier (`lvcreate`/`lvremove` on a live device), `open` fails with `TSK_ERR_POOL_GENPOOL` and errstr2 `Block: N`, the string `TskAuto` registers for a volume it cannot open; `TskAuto`'s own pool, if still open, is not touched; otherwise `get_img_info` gives the volume's pool image (its error, `TSK_ERR_POOL_GENPOOL`, for a volume flagged `NOT_OPENABLE`) and the file system is opened there at `pool->img_offset` with the recorded type (no autodetection). `TskFsInfo &fs()` is the open file system, for any API that takes a `TskFsInfo *` (`TskFsFile::open`, `TskFsDir::open`, ...); before an open, after a failed one or after a move it is a `TskFsInfo` with no file system (the holder's own; `fs()` never allocates). Take the reference after a successful `open` and do not keep it across another `open`, a move or the holder's end: it then refers to a closed file system, or still to the empty one. Never call `close()` on it: `TskFsInfo::close` keeps its pointer (trap 21), so the holder would close the file system a second time. The holder owns the file system, the pool image and the pool and closes them in that order (destructor, move assignment, a new `open`); it never owns `img`, which must stay open while the holder is in use.
+
+```cpp
+class Finder : public TskAuto {
+  public:
+    std::vector<TskFsLocation> found;
+    TSK_FILTER_ENUM filterFs(TSK_FS_INFO *fs) override {
+        TskFsLocation loc;
+        if (TskFsLocation::fromFs(fs, loc) == 0)
+            found.push_back(loc);
+        return TSK_FILTER_SKIP; // or CONT, and take it in processFile
+    }
+    TSK_RETVAL_ENUM processFile(TSK_FS_FILE *, const char *) override { return TSK_OK; }
+};
+// img: a TSK_IMG_INFO * the caller opened and keeps open
+Finder finder;
+finder.openImageHandle(img);
+finder.findFilesInImg();
+for (const TskFsLocation &loc : finder.found) {
+    TskFsHandle handle;
+    if (handle.open(img, loc) == 0) {
+        TskFsDir dir;
+        dir.open(&handle.fs(), handle.fs().getRootINum());
+    }
+}
+```
+
+Scope and limits: LVM pool volumes, partitions and whole-disk file systems only (no APFS volumes, no C API). A location opens on any open image of the same disk, however that was opened (`tsk_img_open*`, `tsk_img_open_external`): the pool is opened on top of it inside `TskFsHandle::open`. To save one for a later process, save the accessors' values, the member offsets in their order, and use `fromPoolVolume` (for a partition or a whole disk, `TskFsHandle::open(img, offset, type)`). `TskImgInfo` has no getter for its `TSK_IMG_INFO *`: to use one image with both, open it with `tsk_img_open_sing` and wrap it with `TskImgInfo(TSK_IMG_INFO *)`, whose destructor closes it. On a disk that changed since, a volume whose number changed (another volume created or removed) fails to open although it still exists. Members on another image than the pool's first member are not recorded (`TskAuto` groups volume groups from one image only, trap 3). See traps 28 and 29.
 
 ### Example subclass
 
@@ -458,6 +493,11 @@ All items were confirmed by reading the cited source and re-checked against 4.15
 25. **`samples/callback-cpp-style.cpp`, `vsAct`**: calls `vs_info->getImgInfo()` for every partition and never deletes the result (deleting it would close the image, item 20). `dirAct` and `procFile` likewise leak the results of `getName()`, `getMeta()` and `getFsInfo()`, and test `getMeta() == NULL`, which is never true for an open file.
 26. **`samples/callback-style.cpp`, `main`, disabled hash block**: treats `tsk_hdb_open_idx(...) == 0` as "no index", but 0 means success.
 27. **`samples/callback-cpp-style.cpp`, `main`, disabled hash block**: calls `tsk_hdb_idxsetup`, which does not exist, and stores the result of `tsk_hdb_open` in a `TskHdbInfo *`.
+
+### TskFsLocation and TskFsHandle (the fork's, #88)
+
+28. **`TskFsHandle::open` takes no password.** It opens with `tsk_fs_open_img`, while `TskAuto` opens file systems with `tsk_fs_open_img_decrypt` and `setFileSystemPassword`'s password, so a file system that needed the password during the walk does not open again through the holder.
+29. **A pool volume's file system is reopened at `pool->img_offset`, not at the recorded `getOffset()`.** Both are the same for every file system `TskAuto` finds (it opens each at the start of its volume). A location taken from a file system that a caller opened elsewhere inside a pool image (for example in a partition table inside a logical volume) opens the wrong place or fails.
 
 ### Upstream documentation that is wrong or stale
 

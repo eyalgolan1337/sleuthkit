@@ -64,6 +64,7 @@ class HarnessArgsTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(auto_walk);
     CPPUNIT_TEST(list_pool_volumes);
     CPPUNIT_TEST(walk_record);
+    CPPUNIT_TEST(reopen);
     CPPUNIT_TEST(help);
     CPPUNIT_TEST(bad_usage);
     CPPUNIT_TEST_SUITE_END();
@@ -218,6 +219,23 @@ class HarnessArgsTest : public CppUnit::TestFixture {
             fails({"--auto", "--walk-record", "--offset", "0", "d.img"}));
         CPPUNIT_ASSERT(
             fails({"--auto", "--walk-record", "--list-pool-volumes", "d"}));
+    }
+
+    void reopen()
+    {
+        HarnessOptions o;
+        bool help = false;
+        std::string error;
+        CPPUNIT_ASSERT(!o.reopen);
+        CPPUNIT_ASSERT(parse_harness_args(
+            {"--auto", "--reopen", "--pool-volume", "3", "d.vmdk"}, o, help,
+            error));
+        CPPUNIT_ASSERT(o.auto_walk && o.reopen);
+        CPPUNIT_ASSERT_EQUAL(uint64_t(3), o.pool_volume);
+        // needs --auto and --pool-volume, excludes --walk-record
+        CPPUNIT_ASSERT(fails({"--reopen", "--pool-volume", "1", "d.img"}));
+        CPPUNIT_ASSERT(fails({"--auto", "--reopen", "d.img"}));
+        CPPUNIT_ASSERT(fails({"--auto", "--reopen", "--walk-record", "d.img"}));
     }
 
     void split_image_segments()
