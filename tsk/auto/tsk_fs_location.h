@@ -35,9 +35,11 @@
  * Where a file system is: a byte offset in a disk image (a partition or a
  * whole disk), or a volume of an LVM pool in that image, and the file
  * system's type. A plain value: it holds no handle and can be copied and
- * kept after the file system it was taken from is closed. It is meant for
- * use while the disk image the file system was found in is still open, in
- * the same process; see TskFsHandle.
+ * kept after the file system it was taken from is closed. It can be opened
+ * on any open image of the same disk; see TskFsHandle. To save one, for a
+ * later process too, save what the accessors return: fromPoolVolume() makes
+ * it again for a pool volume, and for the rest the offset and the type are
+ * enough (the other TskFsHandle::open()).
  */
 class TskFsLocation {
   public:
@@ -60,6 +62,24 @@ class TskFsLocation {
      * names no volume of the pool (TSK_ERR_POOL_ARG)
      */
     static uint8_t fromFs(const TSK_FS_INFO *a_fs, TskFsLocation &a_out);
+
+    /**
+     * Makes the location of a file system in an LVM pool volume again from
+     * what the accessors of one that fromFs() took returned. Nothing is
+     * opened or compared with a disk image: TskFsHandle::open() does that.
+     * @param a_memberOffsets getMemberOffsets(), in the same order
+     * @param a_volume getVolumeNumber()
+     * @param a_volumeName getVolumeName()
+     * @param a_volumeId getVolumeId()
+     * @param a_ftype getFsType()
+     * @param a_out Set to the location; left as it was on error
+     * @return 0 on success, 1 on error with the TSK error set: there are no
+     * member offsets, or the volume number is 0 (TSK_ERR_POOL_ARG)
+     */
+    static uint8_t fromPoolVolume(const std::vector<TSK_OFF_T> &a_memberOffsets,
+        TSK_DADDR_T a_volume, const std::string &a_volumeName,
+        const std::string &a_volumeId, TSK_FS_TYPE_ENUM a_ftype,
+        TskFsLocation &a_out);
 
     /**
      * @return true if the file system is in a volume of an LVM pool

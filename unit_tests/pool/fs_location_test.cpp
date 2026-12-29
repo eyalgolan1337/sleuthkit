@@ -308,6 +308,57 @@ expect_stale(TSK_DADDR_T volume,
     CPPUNIT_ASSERT_EQUAL(uint8_t(0), handle.open(img.get(), loc));
 }
 
+// An image opened with tsk_img_open_external, as an application with its
+// own reader does: its callbacks read a raw image of TSK's.
+struct ExternalImage {
+    TSK_IMG_INFO info; // first: TSK's pointer is a pointer to this struct
+    TSK_IMG_INFO *raw;
+};
+
+ssize_t
+external_read(TSK_IMG_INFO *img, TSK_OFF_T off, char *buf, size_t len)
+{
+    return tsk_img_read(
+        reinterpret_cast<ExternalImage *>(img)->raw, off, buf, len);
+}
+
+void
+external_close(TSK_IMG_INFO *img)
+{
+    ExternalImage *const ext = reinterpret_cast<ExternalImage *>(img);
+    tsk_img_close(ext->raw);
+    delete ext;
+}
+
+void
+external_stat(TSK_IMG_INFO *, FILE *)
+{}
+
+ImgPtr
+open_external(const std::string &path)
+{
+    ImgPtr raw = open_path(path);
+    ExternalImage *const ext = new ExternalImage();
+    ext->raw = raw.release();
+    ImgPtr img(tsk_img_open_external(ext, ext->raw->size, ext->raw->sector_size,
+        external_read, external_close, external_stat));
+    CPPUNIT_ASSERT_MESSAGE(path, img != nullptr);
+    CPPUNIT_ASSERT_EQUAL(TSK_IMG_TYPE_EXTERNAL, img->itype);
+    return img;
+}
+
+// A pool volume's location made again from its accessors' values alone.
+TskFsLocation
+rebuilt(const TskFsLocation &loc)
+{
+    TskFsLocation out;
+    CPPUNIT_ASSERT_EQUAL(uint8_t(0),
+        TskFsLocation::fromPoolVolume(loc.getMemberOffsets(),
+            loc.getVolumeNumber(), loc.getVolumeName(), loc.getVolumeId(),
+            loc.getFsType(), out));
+    return out;
+}
+
 } // namespace
 
 class FsLocationTest : public CppUnit::TestFixture {
@@ -326,6 +377,9 @@ class FsLocationTest : public CppUnit::TestFixture {
     CPPUNIT_TEST(file_system_that_no_longer_opens);
     CPPUNIT_TEST(from_fs_refuses_null);
     CPPUNIT_TEST(from_fs_refuses_an_apfs_volume);
+    CPPUNIT_TEST(rebuilt_locations_open_on_an_image_opened_again);
+    CPPUNIT_TEST(rebuilt_location_of_another_volume);
+    CPPUNIT_TEST(from_pool_volume_refuses_no_members_and_volume_0);
     CPPUNIT_TEST(handle_moves_and_reopens);
     CPPUNIT_TEST(harness_reopen_matches_each_manifest);
     CPPUNIT_TEST(harness_reopen_of_a_volume_it_cannot_open);
@@ -597,6 +651,76 @@ class FsLocationTest : public CppUnit::TestFixture {
         for (const uint32_t code : walker.failures) {
             CPPUNIT_ASSERT_EQUAL(uint32_t(TSK_ERR_POOL_UNSUPTYPE), code);
         }
+    }
+
+    // What an application that saves locations does: takes them in a walk,
+    // closes the image, makes them again from the saved values and opens
+    // them on the image opened anew, with tsk_img_open_external and with
+    // TSK's own open. LvmDisk's groups have two members each, in an order
+    // that is not the disk's for one of them.
+    void rebuilt_locations_open_on_an_image_opened_again()
+    {
+        const pooltest::LvmDisk disk;
+        std::vector<TskFsLocation> saved;
+        {
+            const ImgPtr img = open_external(disk.path());
+            for (const TskFsLocation &loc : capture(img.get())) {
+                saved.push_back(rebuilt(loc));
+            }
+        }
+        const char *const manifests[] = {"lvm/spanning-onpv0.manifest",
+            "lvm/spanning-span.manifest", "lvm/spanning-onpv1.manifest",
+            "lvm/nomda-onpv0.manifest", "lvm/nomda-onpv1.manifest"};
+        CPPUNIT_ASSERT_EQUAL(size_t(5), saved.size());
+        check_pool_location(saved[3], 1, "onpv0",
+            {TSK_OFF_T(44) << 20, TSK_OFF_T(18) << 20}, TSK_FS_TYPE_EXT4);
+        const ImgPtr external = open_external(disk.path());
+        const ImgPtr raw = open_path(disk.path());
+        for (size_t i = 0; i < saved.size(); ++i) {
+            expect_reopens(external.get(), saved[i], manifests[i]);
+            expect_reopens(raw.get(), saved[i], manifests[i]);
+        }
+    }
+
+    // A rebuilt location is checked like a captured one: volume 1's number
+    // with volume 2's name and identifier does not open.
+    void rebuilt_location_of_another_volume()
+    {
+        const ImgPtr img = open_path(pooltest::data_path("lvm/single.img"));
+        const std::vector<TskFsLocation> locs = capture(img.get());
+        CPPUNIT_ASSERT_EQUAL(size_t(2), locs.size());
+        TskFsLocation wrong;
+        CPPUNIT_ASSERT_EQUAL(uint8_t(0),
+            TskFsLocation::fromPoolVolume(locs[1].getMemberOffsets(), 1,
+                locs[1].getVolumeName(), locs[1].getVolumeId(),
+                locs[1].getFsType(), wrong));
+        TskFsHandle handle;
+        CPPUNIT_ASSERT_EQUAL(uint8_t(1), handle.open(img.get(), wrong));
+        CPPUNIT_ASSERT_EQUAL(
+            uint32_t(TSK_ERR_POOL_GENPOOL), pooltest::last_errno());
+    }
+
+    // Values that are no pool volume's (those of a plain partition's
+    // location): an error, and the output left as it was.
+    void from_pool_volume_refuses_no_members_and_volume_0()
+    {
+        TskFsLocation loc;
+        CPPUNIT_ASSERT_EQUAL(uint8_t(0),
+            TskFsLocation::fromPoolVolume(
+                {4096}, 3, "name", "id", TSK_FS_TYPE_XFS, loc));
+        CPPUNIT_ASSERT_EQUAL(uint8_t(1),
+            TskFsLocation::fromPoolVolume(
+                {}, 1, "other", "other", TSK_FS_TYPE_EXT4, loc));
+        CPPUNIT_ASSERT_EQUAL(
+            uint32_t(TSK_ERR_POOL_ARG), pooltest::last_errno());
+        tsk_error_reset();
+        CPPUNIT_ASSERT_EQUAL(uint8_t(1),
+            TskFsLocation::fromPoolVolume(
+                {0}, 0, "other", "other", TSK_FS_TYPE_EXT4, loc));
+        CPPUNIT_ASSERT_EQUAL(
+            uint32_t(TSK_ERR_POOL_ARG), pooltest::last_errno());
+        check_pool_location(loc, 3, "name", {4096}, TSK_FS_TYPE_XFS);
+        CPPUNIT_ASSERT_EQUAL(std::string("id"), loc.getVolumeId());
     }
 
     // A handle before an open has no file system; moved, the file system

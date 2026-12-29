@@ -93,6 +93,35 @@ TskFsLocation::fromFs(const TSK_FS_INFO *a_fs, TskFsLocation &a_out)
     }
 }
 
+uint8_t
+TskFsLocation::fromPoolVolume(const std::vector<TSK_OFF_T> &a_memberOffsets,
+    TSK_DADDR_T a_volume, const std::string &a_volumeName,
+    const std::string &a_volumeId, TSK_FS_TYPE_ENUM a_ftype,
+    TskFsLocation &a_out)
+{
+    if (a_memberOffsets.empty() || a_volume == 0) {
+        tsk_error_reset();
+        tsk_error_set_errno(TSK_ERR_POOL_ARG);
+        return 1;
+    }
+    try {
+        TskFsLocation loc;
+        loc.m_poolVolume = true;
+        loc.m_offset = a_memberOffsets[0];
+        loc.m_memberOffsets = a_memberOffsets;
+        loc.m_volume = a_volume;
+        loc.m_volumeName = a_volumeName;
+        loc.m_volumeId = a_volumeId;
+        loc.m_ftype = a_ftype;
+        a_out = std::move(loc);
+        return 0;
+    }
+    catch (const std::bad_alloc &) {
+        set_malloc_error();
+        return 1;
+    }
+}
+
 bool
 TskFsLocation::isPoolVolume() const
 {
